@@ -1,4 +1,9 @@
-"""Installation integrity manifest for BIOAEGIS tamper detection."""
+"""Installation integrity manifest for BIOAEGIS tamper detection.
+
+The manifest is user data. It lives in the data folder, not in the
+program folder, so an uninstall can keep it and a reinstall can replace
+the program without losing the record.
+"""
 
 from __future__ import annotations
 
@@ -8,21 +13,25 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import paths
 from .integrity import sign, verify
 
 MANIFEST_NAME = ".integrity-manifest.json"
 SIGNATURE_NAME = ".integrity-manifest.sig"
 CRITICAL_DIRS = ("bioaegis", "service", "assets")
 CRITICAL_FILES = ("pyproject.toml",)
-DEFAULT_KEY = Path.home() / ".config" / "bioaegis" / "integrity.key"
 
 
-def manifest_path(root: str | Path) -> Path:
-    return Path(root) / MANIFEST_NAME
+def manifest_path(root: str | Path, manifest_root: str | Path | None = None) -> Path:
+    """Return the manifest path. It can differ from the program root."""
+    base = Path(manifest_root) if manifest_root is not None else Path(root)
+    return base / MANIFEST_NAME
 
 
-def signature_path(root: str | Path) -> Path:
-    return Path(root) / SIGNATURE_NAME
+def signature_path(root: str | Path, manifest_root: str | Path | None = None) -> Path:
+    """Return the manifest signature path."""
+    base = Path(manifest_root) if manifest_root is not None else Path(root)
+    return base / SIGNATURE_NAME
 
 
 def _active_package(root: Path) -> Path | None:
@@ -81,11 +90,20 @@ def _atomic(path: Path, payload: bytes) -> None:
 
 
 def _key_path(key_path: str | Path | None) -> Path:
-    return Path(key_path or os.environ.get("BIOAEGIS_INTEGRITY_KEY", DEFAULT_KEY))
+    return Path(
+        key_path
+        or os.environ.get("BIOAEGIS_INTEGRITY_KEY", paths.config_dir() / "integrity.key")
+    )
 
 
-def write_manifest(root: str | Path, key_path: str | Path | None = None) -> Path:
+def write_manifest(
+    root: str | Path,
+    key_path: str | Path | None = None,
+    manifest_root: str | Path | None = None,
+) -> Path:
+    """Hash the program at root and write the manifest in manifest_root."""
     root_path = Path(root).resolve()
+    manifest_dir = Path(manifest_root).resolve() if manifest_root is not None else root_path
     key = _key_path(key_path)
     data = {
         "version": 2,
@@ -95,13 +113,15 @@ def write_manifest(root: str | Path, key_path: str | Path | None = None) -> Path
         },
     }
     payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    _atomic(manifest_path(root_path), payload)
-    _atomic(signature_path(root_path), (sign(payload, key) + "\n").encode("ascii"))
-    return manifest_path(root_path)
+    _atomic(manifest_path(root_path, manifest_dir), payload)
+    _atomic(signature_path(root_path, manifest_dir), (sign(payload, key) + "\n").encode("ascii"))
+    return manifest_path(root_path, manifest_dir)
 
 
 def integrity_state(
-    root: str | Path, key_path: str | Path | None = None
+    root: str | Path,
+    key_path: str | Path | None = None,
+    manifest_root: str | Path | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Return 'ok', 'manual', or 'failed' for the installation manifest.
 
@@ -110,16 +130,24 @@ def integrity_state(
     does not verify is a failure, so the check stays fail closed.
     """
     root_path = Path(root).resolve()
-    if not manifest_path(root_path).is_file() or not signature_path(root_path).is_file():
+    if (
+        not manifest_path(root_path, manifest_root).is_file()
+        or not signature_path(root_path, manifest_root).is_file()
+    ):
         return "manual", ()
-    ok, issues = verify_manifest(root_path, key_path)
+    ok, issues = verify_manifest(root_path, key_path, manifest_root)
     return ("ok" if ok else "failed"), issues
 
 
-def verify_manifest(root: str | Path, key_path: str | Path | None = None) -> tuple[bool, tuple[str, ...]]:
+def verify_manifest(
+    root: str | Path,
+    key_path: str | Path | None = None,
+    manifest_root: str | Path | None = None,
+) -> tuple[bool, tuple[str, ...]]:
+    """Check the manifest and the files under root."""
     root_path = Path(root).resolve()
-    manifest = manifest_path(root_path)
-    signature = signature_path(root_path)
+    manifest = manifest_path(root_path, manifest_root)
+    signature = signature_path(root_path, manifest_root)
     key = _key_path(key_path)
     try:
         payload = manifest.read_bytes()

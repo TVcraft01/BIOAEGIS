@@ -11,22 +11,41 @@ From a checkout:
 bash install.sh
 ```
 
-Or use the one-line command from the README:
+Or use the one-line command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/TVcraft01/BIOAEGIS/main/install.sh | bash
 ```
 
+For a server with no display:
+
+```bash
+bash install.sh --no-desktop
+```
+
 The installer:
 
-- copies the program to `~/.local/share/bioaegis`;
-- creates a private Python environment there;
+- puts the program in `~/.local/lib/bioaegis`;
+- puts your data in `~/.local/share/bioaegis`:
+  `config/`, `quarantine/`, `state/`, `logs/`, and the manifest;
+- creates a private Python environment in the program folder;
 - puts the `bioaegis` command in `~/.local/bin`;
-- writes the systemd user unit, the menu entry, and the login startup;
-- writes the installation manifest;
+- writes the systemd user unit when systemd is present;
+- on a desktop install, writes the menu entry and the login startup;
+- keeps old data in the data folder and moves the old `~/.config/bioaegis`
+  config into `~/.local/share/bioaegis/config`;
 - runs the test suite.
 
+The migration prints one short line about what moved. It keeps the
+quarantine. If a move fails, the old copy stays in place and the installer
+says so.
+
 If `~/.local/bin` is not in your PATH, the installer prints the line to add.
+If systemd is missing, it says so and gives the manual start command.
+
+With `--no-desktop`, the installer skips the desktop runtime, the menu entry,
+and the login startup. The command, the service unit, and the guard still
+work. Use `bioaegis dashboard` for the console.
 
 ## 2. Check the setup
 
@@ -69,6 +88,8 @@ bioaegis dashboard --port 8765 &
 ```
 
 Open <http://127.0.0.1:8765>.
+
+On a desktop install, the console also starts at login.
 
 ## 5. See a detection
 
@@ -116,9 +137,10 @@ curl -fsSL https://raw.githubusercontent.com/TVcraft01/BIOAEGIS/main/install.sh 
 ```
 
 This removes the program, the command, the menu entry, and the service unit.
-It keeps `~/.config/bioaegis` and the quarantine.
+It keeps your data in `~/.local/share/bioaegis`: the config, the quarantine,
+the status, the log, and the manifest.
 
-To remove those too:
+To remove the data too:
 
 ```bash
 bash install.sh --uninstall --purge
@@ -128,7 +150,9 @@ bash install.sh --uninstall --purge
 
 - The console listens on `127.0.0.1` only.
 - ClamAV is optional. Without it, deep scans use the built-in analysis.
-- The official installer writes the installation manifest, so the console shows `OK`.
+- The official installer writes the installation manifest in the data
+  folder, so the console shows `OK`.
 - A pip install has no manifest. The console shows `OK (manual install)`.
 - Run `bioaegis doctor` to check the setup. It prints one line for each item.
-- Run `bioaegis doctor --fix` to create the config folder and the process baseline.
+- Run `bioaegis doctor --fix` to create the config folder and the process
+  baseline.

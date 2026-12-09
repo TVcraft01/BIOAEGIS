@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__
+from . import __version__, paths
 from .audit import Auditor
 from .clamav import clamav_status
 from .dashboard import serve as dashboard_serve
@@ -68,7 +68,7 @@ def _doctor_checks() -> list[tuple[bool, str]]:
         f"Python {version.major}.{version.minor}.{version.micro} (need 3.12 or newer)",
     ))
 
-    config = Path.home() / ".config" / "bioaegis"
+    config = paths.config_dir()
     if config.is_dir():
         mode = config.stat().st_mode & 0o777
         private = (mode & 0o077) == 0
@@ -145,7 +145,7 @@ def _doctor_fix_command() -> int:
     local files that BIOAEGIS owns. ClamAV and the systemd unit change the
     machine, so the owner must install them.
     """
-    config = Path.home() / ".config" / "bioaegis"
+    config = paths.config_dir()
     watcher = ProcessWatcher()
     fixes: list[str] = []
 
@@ -500,7 +500,7 @@ def _update_command(apply_update: bool) -> int:
     # restart the protection worker so long-lived service processes load the new code.
     from .tamper import write_manifest
 
-    write_manifest(root)
+    write_manifest(root, manifest_root=paths.data_dir())
     try:
         subprocess.run(
             ["systemctl", "--user", "restart", "bioaegis-user.service"],
@@ -546,7 +546,17 @@ def _quarantine_command(action: str, path: str | None) -> int:
         return 2
 
 
+def _migrate_once() -> None:
+    """Move old user data on first use. Print one line only when it moves."""
+    from .migrate import ensure_layout
+
+    result = ensure_layout()
+    if result.moved or result.failed:
+        print(result.summary(paths.data_dir()))
+
+
 def main() -> None:
+    _migrate_once()
     parser = argparse.ArgumentParser(prog="bioaegis", description="BIOAEGIS biological-inspired defensive system")
     parser.add_argument("--version", action="version", version=f"BIOAEGIS {__version__}")
     subparsers = parser.add_subparsers(dest="command")

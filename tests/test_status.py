@@ -317,7 +317,7 @@ def test_doctor_good_case(monkeypatch, tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    config = home / ".config" / "bioaegis"
+    config = home / ".local" / "share" / "bioaegis" / "config"
     config.mkdir(parents=True)
     config.chmod(0o700)
     (config / "process-baseline.json").write_text("{}", encoding="utf-8")
@@ -382,7 +382,7 @@ def test_doctor_fix_on_fresh_home(monkeypatch, tmp_path, capsys):
 
     assert cli._doctor_fix_command() == 1
     output = capsys.readouterr().out
-    config = home / ".config" / "bioaegis"
+    config = home / ".local" / "share" / "bioaegis" / "config"
     assert config.is_dir()
     assert config.stat().st_mode & 0o777 == 0o700
     assert (config / "process-baseline.json").is_file()
@@ -402,7 +402,7 @@ def test_doctor_fix_noop(monkeypatch, tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    config = home / ".config" / "bioaegis"
+    config = home / ".local" / "share" / "bioaegis" / "config"
     config.mkdir(parents=True)
     config.chmod(0o700)
     baseline = config / "process-baseline.json"
@@ -433,7 +433,7 @@ def test_doctor_fix_closes_an_open_config_folder(monkeypatch, tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    config = home / ".config" / "bioaegis"
+    config = home / ".local" / "share" / "bioaegis" / "config"
     config.mkdir(parents=True)
     config.chmod(0o755)
     (config / "process-baseline.json").write_text("{}\n", encoding="utf-8")
@@ -486,7 +486,7 @@ def test_doctor_fix_error_returns_2(monkeypatch, tmp_path, capsys):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    config = home / ".config" / "bioaegis"
+    config = home / ".local" / "share" / "bioaegis" / "config"
     config.parent.mkdir(parents=True)
     config.write_text("not a folder", encoding="utf-8")
     monkeypatch.setattr(
@@ -515,7 +515,7 @@ def test_doctor_without_fix_changes_nothing(monkeypatch, tmp_path):
     )
 
     assert cli._doctor_command() == 1
-    assert not (home / ".config" / "bioaegis").exists()
+    assert not (home / ".local" / "share" / "bioaegis" / "config").exists()
 
 
 def test_scan_exit_codes(tmp_path):

@@ -4,7 +4,7 @@ After=default.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/.local/share/bioaegis
+WorkingDirectory=%h/.local/lib/bioaegis
 ExecStart=%h/.local/bin/bioaegis protect --sweep-interval 60 --telemetry-interval 5
 Restart=always
 RestartSec=2s

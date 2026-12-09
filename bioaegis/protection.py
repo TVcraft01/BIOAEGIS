@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import paths
 from .clamav import clamav_status
 from .host_engine import HostEngine
 from .network_scanner import NetworkScanner
@@ -105,6 +106,8 @@ class ProtectionService:
         self._install_root = Path(
             os.environ.get("BIOAEGIS_HOME", Path(__file__).resolve().parents[1])
         ).resolve()
+        # The manifest is user data, separate from the program folder.
+        self._data_root = paths.data_dir().resolve()
 
     def stop(self, *_args: object) -> None:
         self._stop = True
@@ -166,7 +169,9 @@ class ProtectionService:
             self._baseline_notice_shown = True
 
     def _telemetry_cycle(self) -> None:
-        self._tamper_state, self._tamper_issues = integrity_state(self._install_root)
+        self._tamper_state, self._tamper_issues = integrity_state(
+            self._install_root, manifest_root=self._data_root
+        )
         self.clamav = clamav_status()
         self._process_cycle()
         for item in self.runtime.scan():
@@ -210,7 +215,9 @@ class ProtectionService:
         signal.signal(signal.SIGINT, self.stop)
         monitors = []
         first_run = not status_path().exists()
-        self._tamper_state, self._tamper_issues = integrity_state(self._install_root)
+        self._tamper_state, self._tamper_issues = integrity_state(
+            self._install_root, manifest_root=self._data_root
+        )
         for line in self.startup_lines(first_run):
             print(line, flush=True)
         self._state(True)

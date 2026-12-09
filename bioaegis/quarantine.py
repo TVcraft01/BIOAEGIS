@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import paths
+
 
 @dataclass(frozen=True)
 class QuarantineRecord:
@@ -24,7 +26,7 @@ class Quarantine:
     """Move files aside safely and support verified rollback."""
 
     def __init__(self, root: str | Path | None = None) -> None:
-        self.root = Path(root or Path.home() / ".local/share/bioaegis/quarantine").expanduser().resolve()
+        self.root = Path(root or paths.quarantine_dir()).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
         self.index = self.root / "index.json"

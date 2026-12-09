@@ -17,6 +17,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from . import paths
+
 DEFAULT_INTERVAL_SECONDS = 5.0
 DELETED_SUFFIX = " (deleted)"
 
@@ -38,8 +40,8 @@ SIGNAL_TEXT = {
 
 
 def default_baseline_path() -> Path:
-    """Return the baseline path next to the immune-memory key."""
-    return Path.home() / ".config" / "bioaegis" / "process-baseline.json"
+    """Return the baseline path in the user data folder."""
+    return paths.config_dir() / "process-baseline.json"
 
 
 @dataclass(frozen=True)

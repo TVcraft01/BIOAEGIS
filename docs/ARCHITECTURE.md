@@ -77,7 +77,7 @@ Quarantine moves a file into controlled storage, records the original path and S
 
 Validated countermeasures are serialized as JSON and HMAC-signed. A missing, malformed, or tampered signature causes memory loading to fail closed.
 
-The HMAC key is stored under `~/.config/bioaegis/`, outside the replaceable application directory. This provides persistence across application upgrades, but it is not a hardware-backed trust root and does not defend against a privileged attacker who can replace the key.
+The HMAC key is stored under `~/.local/share/bioaegis/config/`, outside the replaceable application directory. This provides persistence across application upgrades, but it is not a hardware-backed trust root and does not defend against a privileged attacker who can replace the key.
 
 ### 7. Installation-integrity boundary
 

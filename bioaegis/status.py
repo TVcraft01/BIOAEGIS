@@ -9,9 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import paths
+
 
 def state_root() -> Path:
-    root = Path(os.environ.get("BIOAEGIS_STATE_DIR", Path.home() / ".local" / "share" / "bioaegis" / "state"))
+    root = paths.state_dir()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
