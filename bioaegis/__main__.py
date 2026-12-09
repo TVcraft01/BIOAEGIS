@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .audit import Auditor
+from .clamav import clamav_status
 from .dashboard import serve as dashboard_serve
 from .host_engine import HostEngine
 from .monitor import Monitor
@@ -25,6 +26,7 @@ def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
     print(f"BIOAEGIS scan: {target}")
     print(f"Quarantine: {'ENABLED' if quarantine else 'DISABLED (detection only)'}")
     print(f"Scan depth: {'DEEP (full hashes + ClamAV)' if deep else 'NORMAL (selective bounded static analysis)'}")
+    print(f"Signatures: {clamav_status().summary()}")
     print()
     try:
         results = engine.scan(target, quarantine=quarantine)
@@ -50,6 +52,7 @@ def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
 def _audit_command(target: str, deep: bool) -> int:
     print(f"BIOAEGIS audit: {target}")
     print(f"Mode: {'DEEP' if deep else 'NORMAL'}")
+    print(f"Signatures: {clamav_status().summary()}")
     print()
     try:
         report = Auditor(deep=deep).run(target)

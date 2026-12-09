@@ -143,7 +143,7 @@ The static engine now combines multiple indicators instead of treating every ind
 - suspicious persistence patterns;
 - archive path traversal, links, oversized members, and suspicious script content;
 - EICAR test signature;
-- optional ClamAV findings in deep scans.
+- ClamAV signature scanning in deep scans when ClamAV is installed.
 
 A behavioral signal is **evidence, not proof of malware**.
 
@@ -242,7 +242,7 @@ Requirements:
 - Linux
 - Python 3.12+
 - `pytest` for testing
-- ClamAV is optional
+- ClamAV is optional; deep scans use it when it is installed
 - PySide6/pywebview are installed by the Linux desktop extra
 - `cryptography` is installed by the update-verification extra
 

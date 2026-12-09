@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
-import shutil
 import subprocess
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
 from .archive_scanner import ARCHIVE_SUFFIXES, inspect as inspect_archive
+from .clamav import clamav_status
 from .confidence import fuse
 
 NORMAL_ANALYSIS_BYTES = 512 * 1024
@@ -21,16 +23,26 @@ CLAMAV_TIMEOUT_SECONDS = 30
 TEXT_LIKELIHOOD_MIN = 0.85
 EICAR_TEST_SIGNATURE = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
+# These patterns look for commands that a file could run. Each one is kept
+# narrow so that normal shell code and normal prose do not raise a high score.
 SUSPICIOUS_PATTERNS = (
+    # A download is handed to a shell, for example "curl URL | bash".
     ("download-and-execute", re.compile(rb"(?:curl|wget)[^\r\n]{0,300}(?:\\[ \t]*(?:\r?\n)[ \t]*)?(?:\||;)[^\r\n]{0,100}(?:sh|bash)")),
+    # A download is evaluated as code, for example "eval \"$(curl URL)\"".
     ("download-eval", re.compile(rb"(?:eval|source|exec)[ \t\r\n]*(?:[\"']?\$\([ \t\r\n]*)?(?:curl|wget)[^\n]{0,300}\)?")),
+    # An interpreter is started with inline code.
     ("script-interpreter-command", re.compile(rb"(?:^|[;&|])[ \t]*(?:python3?|perl|ruby|node|php|bash|sh|zsh)[ \t]+(?:-c|--eval|-e)[ \t]")),
+    # An encoded payload is decoded and then handed to an interpreter.
     ("obfuscated-command", re.compile(rb"(?:printf|echo)[^\n]{0,200}(?:base64|\\x[0-9a-f]{2})[^\n]{0,200}(?:bash|sh|python)")),
     ("base64-payload", re.compile(rb"base64[ \t]+(?:-d|--decode)")),
+    # A network socket is used as a shell.
     ("reverse-shell", re.compile(rb"(?:/dev/tcp/|nc[ \t]+[^\n]{0,80}-e[ \t]+(?:/bin/)?(?:sh|bash)|socat[^\n]{0,120}exec)")),
     ("destructive-command", re.compile(rb"(?:rm[ \t]+-rf[ \t]+/|mkfs\.|dd[ \t]+if=/dev/(?:zero|random))")),
-    ("suspicious-temp-execution", re.compile(rb"(?:/tmp/|/var/tmp/|/dev/shm/)[^\s]{1,180}[ \t]*(?:;|&&|\||$)")),
-    ("suspicious-persistence", re.compile(rb"(?:\.config/autostart/|systemd/user/|\.profile|\.bashrc|crontab)[^\n]{0,180}(?:curl|wget|python|bash|sh)")),
+    # A program is started straight from a temporary directory. A command that
+    # only reads from a temporary file does not match.
+    ("suspicious-temp-execution", re.compile(rb"(?:^|[\r\n;&|(][ \t]*)(?:\./)?(?:/tmp/|/var/tmp/|/dev/shm/)\S+")),
+    # A startup file is changed on the same line that downloads and runs code.
+    ("suspicious-persistence", re.compile(rb"(?:\.config/autostart/|systemd/user/|\.(?:profile|bashrc|zshrc)|crontab)[^\r\n]{0,160}(?:curl|wget)[^\r\n]{0,160}(?:\||;|&&)[ \t]*(?:sh|bash)\b")),
 )
 
 TEXT_EXTENSIONS = {
@@ -39,6 +51,22 @@ TEXT_EXTENSIONS = {
     ".log", ".md", ".php", ".pl", ".py", ".rb", ".rs", ".sh", ".sql", ".svg",
     ".toml", ".ts", ".tsx", ".txt", ".xml", ".yaml", ".yml", ".zsh",
 }
+
+# Documentation shows example commands. The file itself never runs them, so
+# command patterns are not applied to these files.
+DOCUMENT_EXTENSIONS = {".md", ".rst"}
+
+# Some strings are data (a pattern definition, a test fixture). Other strings
+# are handed to a shell runner. Only the second kind is worth matching.
+SHELL_RUNNER_CONTEXT = re.compile(
+    r"(?:os\.system|os\.popen|subprocess\.\w+|Popen|eval|exec)\s*\([^()]{0,200}$"
+)
+
+# Python 3.12 gives f-strings their own token types.
+MASKED_TOKEN_TYPES = {tokenize.STRING, tokenize.COMMENT}
+_FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", None)
+if _FSTRING_MIDDLE is not None:
+    MASKED_TOKEN_TYPES.add(_FSTRING_MIDDLE)
 
 
 @dataclass(frozen=True)
@@ -59,7 +87,10 @@ class HostScanner:
         self.max_bytes = max_bytes if max_bytes is not None else (
             DEEP_ANALYSIS_BYTES if deep else NORMAL_ANALYSIS_BYTES
         )
-        self.clamscan = shutil.which("clamscan")
+        # ClamAV is optional. Deep scans use it as the main signature source
+        # when it is installed, and continue without it when it is missing.
+        self.clamav_status = clamav_status()
+        self.clamscan = self.clamav_status.clamscan
 
     def scan(self, target: str | Path) -> list[HostFinding]:
         root = Path(target).expanduser().resolve()
@@ -78,12 +109,20 @@ class HostScanner:
     def _walk(self, root: Path):
         skip_names = {
             ".cache", ".npm", ".cargo", ".rustup", ".venv", "node_modules",
-            "__pycache__", ".gradle", ".m2", ".git",
+            "__pycache__", ".gradle", ".m2", ".git", ".pytest_cache",
+            ".mypy_cache", ".ruff_cache",
         }
         for current, dirs, files in os.walk(root, followlinks=False):
             dirs[:] = [
                 d for d in dirs
-                if d not in skip_names and not (Path(current) / d).is_symlink()
+                if d not in skip_names
+                and not (Path(current) / d).is_symlink()
+                # Test fixtures contain attack text on purpose. A sweep that
+                # visits them would report the project's own tests as malware.
+                # Scan a fixture file directly to check detection.
+                and not (d == "fixtures" and Path(current).name == "tests")
+                # Generated package metadata repeats the documentation text.
+                and not d.endswith(".egg-info")
             ]
             for name in files:
                 path = Path(current) / name
@@ -140,9 +179,20 @@ class HostScanner:
                 behaviors.add("eicar-test-signature")
                 evidence.append("EICAR test signature")
 
-            if self._is_text_like(path, sample[:TEXT_SAMPLE_BYTES]):
+            if (
+                path.suffix.lower() not in DOCUMENT_EXTENSIONS
+                and self._is_text_like(path, sample[:TEXT_SAMPLE_BYTES])
+            ):
+                # Python strings are data. Mask them so that a pattern table or
+                # a test fixture is not reported as a command. A string passed
+                # to a shell runner is kept, because that text can really run.
+                analysed = (
+                    self._python_without_strings(sample)
+                    if path.suffix.lower() == ".py"
+                    else sample
+                )
                 for label, pattern in SUSPICIOUS_PATTERNS:
-                    if pattern.search(sample):
+                    if pattern.search(analysed):
                         behaviors.add(label)
                         evidence.append(label)
 
@@ -177,6 +227,39 @@ class HostScanner:
         printable = sum(sample.count(bytes((value,))) for value in range(32, 127))
         allowed = printable + sample.count(b"\t") + sample.count(b"\n") + sample.count(b"\r") + sample.count(b"\f") + sample.count(b"\b")
         return (allowed / len(sample)) >= TEXT_LIKELIHOOD_MIN
+
+    @staticmethod
+    def _python_without_strings(sample: bytes) -> bytes:
+        """Return Python source with string and comment text blanked out.
+
+        The quotes stay in place, so the code around them keeps its shape.
+        A string that is passed to a shell runner is left as it is.
+        """
+        try:
+            text = sample.decode("utf-8")
+            tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+        except (UnicodeDecodeError, tokenize.TokenError, IndentationError, SyntaxError):
+            return sample
+
+        characters = list(text)
+        line_offsets = [0]
+        for line in text.splitlines(keepends=True):
+            line_offsets.append(line_offsets[-1] + len(line))
+
+        def position(row: int, column: int) -> int:
+            return line_offsets[row - 1] + column
+
+        for token in tokens:
+            if token.type not in MASKED_TOKEN_TYPES:
+                continue
+            start = position(*token.start)
+            end = position(*token.end)
+            if SHELL_RUNNER_CONTEXT.search(text[max(0, start - 300):start]):
+                continue
+            for index in range(start, end):
+                if characters[index] not in "\r\n":
+                    characters[index] = " "
+        return "".join(characters).encode("utf-8")
 
     @staticmethod
     def _hash_file(path: Path) -> str:

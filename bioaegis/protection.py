@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .clamav import clamav_status
 from .host_engine import HostEngine
 from .network_scanner import NetworkScanner
 from .persistence_scanner import PersistenceScanner
@@ -71,6 +72,7 @@ class ProtectionService:
         self.sweep_interval = sweep_interval
         self.telemetry_interval = telemetry_interval
         self.engine = HostEngine(deep=deep)
+        self.clamav = clamav_status()
         self.runtime = RuntimeScanner()
         self.persistence = PersistenceScanner()
         self.network = NetworkScanner()
@@ -100,6 +102,7 @@ class ProtectionService:
                 "last_error": self._last_error,
                 "tamper_ok": self._tamper_ok,
                 "tamper_issues": list(self._tamper_issues),
+                "clamav": self.clamav.as_dict(),
                 "last_event": last_event,
                 "last_sweep": datetime.fromtimestamp(self._last_sweep, timezone.utc).isoformat() if self._last_sweep else None,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -125,6 +128,7 @@ class ProtectionService:
 
     def _telemetry_cycle(self) -> None:
         self._tamper_ok, self._tamper_issues = verify_manifest(self._install_root)
+        self.clamav = clamav_status()
         for item in self.runtime.scan():
             if item.score >= 4:
                 executable = Path(item.executable)
