@@ -17,6 +17,21 @@ ASSETS = Path(__file__).with_name("dashboard_static")
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8"}
 
 
+def health_payload() -> dict[str, object]:
+    """Build the /api/health body from the shared status file.
+
+    The status file is passed through unchanged, so a new block such as the
+    process section is visible here and an older block is simply absent.
+    """
+    health = read_status()
+    return {
+        "status": health.get("status", "unknown"),
+        "version": __version__,
+        "local": True,
+        "protection": health,
+    }
+
+
 def _json_default(value: object) -> object:
     if hasattr(value, "__dict__"):
         return value.__dict__
@@ -58,13 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path.startswith("/dashboard/"):
             return self._asset(path.removeprefix("/dashboard/"))
         if path == "/api/health":
-            health = read_status()
-            return self._json(200, {
-                "status": health.get("status", "unknown"),
-                "version": __version__,
-                "local": True,
-                "protection": health,
-            })
+            return self._json(200, health_payload())
         if path == "/api/memory":
             memory = ImmuneMemory()
             memory.load()

@@ -84,6 +84,23 @@ def test_read_only_startup_fd_is_not_a_write(tmp_path):
     assert facts[650].startup_write is False
 
 
+def test_process_summary_counts_and_missing_baseline_note(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher, summarize
+
+    watcher = ProcessWatcher(proc_root=FIXTURE, baseline_path=tmp_path / "baseline.json")
+    facts = watcher.collect()
+    findings = watcher.evaluate(facts, None)
+    summary = summarize(facts, findings, None, watcher.baseline_path)
+
+    assert summary["seen"] == 7
+    assert summary["low"] == 1
+    assert summary["medium"] == 2
+    assert summary["high"] == 0
+    assert summary["baseline_present"] is False
+    assert "No process baseline yet" in summary["note"]
+    assert summary["flagged"][0]["reason"].endswith(".")
+
+
 def test_broken_baseline_is_ignored(tmp_path):
     from bioaegis.process_watcher import ProcessWatcher
 

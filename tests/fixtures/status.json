@@ -1,0 +1,48 @@
+{
+  "status": "protected",
+  "running": true,
+  "pid": 1234,
+  "roots": [
+    "/home/example/Documents"
+  ],
+  "findings": 3,
+  "quarantined": 0,
+  "last_error": null,
+  "tamper_ok": true,
+  "tamper_issues": [],
+  "clamav": {
+    "installed": false,
+    "clamscan": null,
+    "freshclam": null,
+    "version": null,
+    "database": null,
+    "database_updated": null,
+    "database_age_days": null,
+    "summary": "ClamAV not installed; deep scan uses built-in behavioral analysis only."
+  },
+  "processes": {
+    "last_pass": "2026-12-09T21:30:00+00:00",
+    "seen": 42,
+    "low": 3,
+    "medium": 1,
+    "high": 0,
+    "baseline_present": true,
+    "baseline_path": "/home/example/.config/bioaegis/process-baseline.json",
+    "note": "Baseline in use: 21 executable(s), 18 parent-child pair(s).",
+    "flagged": [
+      {
+        "pid": 4242,
+        "executable": "/tmp/.hidden-dropper",
+        "confidence": "MEDIUM",
+        "signals": [
+          "network-connection",
+          "temp-execution"
+        ],
+        "reason": "This process has a network connection and runs from a temporary directory."
+      }
+    ]
+  },
+  "last_event": "/home/example/Documents/report.txt",
+  "last_sweep": "2026-12-09T21:29:58+00:00",
+  "updated_at": "2026-12-09T21:30:01+00:00"
+}

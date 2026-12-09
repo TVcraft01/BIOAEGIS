@@ -373,6 +373,58 @@ class ProcessWatcher:
         return signals
 
 
+def summarize(
+    facts: list[ProcessFacts],
+    findings: list[ProcessFinding],
+    baseline: ProcessBaseline | None,
+    baseline_path: Path,
+    top: int = 5,
+) -> dict[str, object]:
+    """Build the small process block for the shared status file and dashboard.
+
+    Only flagged processes are listed. A LOW note stays a count, so the block
+    is short and an older reader can ignore it without trouble.
+    """
+    counts = {"LOW": 0, "MEDIUM": 0, "HIGH": 0}
+    for item in findings:
+        if item.confidence in counts:
+            counts[item.confidence] += 1
+
+    flagged = sorted(
+        (item for item in findings if item.confidence != "LOW"),
+        key=lambda item: (-item.score, item.pid),
+    )[:top]
+
+    if baseline is None:
+        note = "No process baseline yet. Run 'bioaegis watch --baseline' to learn this machine."
+    else:
+        note = (
+            f"Baseline in use: {len(baseline.executables)} executable(s), "
+            f"{len(baseline.pairs)} parent-child pair(s)."
+        )
+
+    return {
+        "last_pass": datetime.now(timezone.utc).isoformat(),
+        "seen": len(facts),
+        "low": counts["LOW"],
+        "medium": counts["MEDIUM"],
+        "high": counts["HIGH"],
+        "baseline_present": baseline is not None,
+        "baseline_path": str(baseline_path),
+        "note": note,
+        "flagged": [
+            {
+                "pid": item.pid,
+                "executable": item.executable,
+                "confidence": item.confidence,
+                "signals": sorted(item.signals),
+                "reason": item.reason,
+            }
+            for item in flagged
+        ],
+    }
+
+
 def _confidence(signals: set[str]) -> tuple[int, str]:
     """Two independent signals agree: report. One is only a low note."""
     if len(signals) >= 3:
