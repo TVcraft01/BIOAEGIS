@@ -209,11 +209,10 @@ def test_accept_writes_a_log_line(tmp_path):
     watcher.accept(["/usr/bin/newtool"])
 
     fields = watcher.accepted_log_path.read_text(encoding="utf-8").rstrip("\n").split("\t")
-    assert len(fields) == 5
+    assert len(fields) == 4
     assert fields[1] == "/usr/bin/newtool"
     assert fields[2] == "normal"
     assert fields[3] == "unseen-process"
-    assert fields[4] == ""
 
     entries, corrupt = read_accept_log(watcher.accepted_log_path)
     assert corrupt == 0
@@ -295,6 +294,40 @@ def test_revoke_writes_a_log_line_with_reason(tmp_path):
     assert entries[-1].executable == "/usr/bin/newtool"
     assert entries[-1].reason == "wrong choice"
     assert entries[-1].signals == ()
+
+
+def test_revoke_without_reason_writes_four_fields(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    watcher.accept(["/usr/bin/newtool"])
+    watcher.revoke("/usr/bin/newtool")
+
+    fields = watcher.accepted_log_path.read_text(encoding="utf-8").splitlines()[-1].split("\t")
+    assert len(fields) == 4
+    assert fields[1] == "/usr/bin/newtool"
+    assert fields[2] == "revoked"
+
+
+def test_revoke_reason_is_capped_and_one_line(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher, read_accept_log
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    watcher.accept(["/usr/bin/newtool"])
+    watcher.revoke("/usr/bin/newtool", reason="x" * 300 + "\nsecond line")
+
+    entries, corrupt = read_accept_log(watcher.accepted_log_path)
+    assert corrupt == 0
+    assert entries[-1].reason == "x" * 200
+    assert "\n" not in entries[-1].reason
 
 
 def test_corrupt_log_line_is_skipped(tmp_path):

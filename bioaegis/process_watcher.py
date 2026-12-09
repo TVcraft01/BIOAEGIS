@@ -493,7 +493,12 @@ class ProcessWatcher:
         for path, mode, signals, reason in entries:
             signal_text = ",".join(sorted(signals)) or "-"
             reason_text = " ".join(str(reason).split())[:200]
-            lines.append(f"{timestamp}\t{path}\t{mode}\t{signal_text}\t{reason_text}")
+            line = f"{timestamp}\t{path}\t{mode}\t{signal_text}"
+            # An empty reason keeps the old four-field line. A reason adds
+            # one field, so an older reader still accepts both forms.
+            if reason_text:
+                line += f"\t{reason_text}"
+            lines.append(line)
         try:
             append_accept_log(self.accepted_log_path, lines)
         except OSError:
