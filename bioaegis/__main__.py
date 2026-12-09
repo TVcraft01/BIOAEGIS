@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .clamav import clamav_status
 from .dashboard import serve as dashboard_serve
 from .host_engine import HostEngine
 from .monitor import Monitor
+from .process_watcher import ProcessWatcher
 from .protection import run_protection
 from .quarantine import Quarantine
 from .redteam import run as redteam_run
@@ -83,6 +85,77 @@ def _monitor_command(target: str, interval: float, quarantine: bool, deep: bool,
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}")
         return 2
+
+
+def _watch_pass(watcher: ProcessWatcher, seen: set[tuple[int, str, tuple[str, ...]]] | None = None) -> None:
+    facts = watcher.collect()
+    findings = watcher.evaluate(facts)
+    if seen is not None:
+        findings = [
+            item for item in findings
+            if (item.pid, item.executable, tuple(sorted(item.signals))) not in seen
+        ]
+        for item in findings:
+            seen.add((item.pid, item.executable, tuple(sorted(item.signals))))
+        if not findings:
+            return
+
+    flagged = [item for item in findings if item.confidence != "LOW"]
+    single = [item for item in findings if item.confidence == "LOW"]
+    print(f"Processes observed: {len(facts)}")
+    if not flagged:
+        print("No process with two or more signals.")
+    for item in flagged:
+        age = f"{item.age_seconds}s" if item.age_seconds is not None else "unknown"
+        print(f"[{item.pid}] {item.confidence} {item.executable}")
+        print(f"     user={item.user} parent={item.parent_pid} age={age}")
+        print(f"     signals: {', '.join(sorted(item.signals))}")
+        print(f"     why: {item.reason}")
+    if single:
+        print()
+        print("One signal only (LOW confidence, not reported as a threat):")
+        for item in single:
+            print(f"[{item.pid}] LOW {item.executable}: {', '.join(sorted(item.signals))}")
+    print()
+
+
+def _watch_command(once: bool, record_baseline: bool, interval: float) -> int:
+    if interval <= 0:
+        print("ERROR: interval must be greater than zero")
+        return 2
+
+    watcher = ProcessWatcher()
+    print("BIOAEGIS process watch")
+    print("Mode: read-only /proc observation; nothing is stopped, traced, or changed")
+    print(f"Baseline: {watcher.baseline_path}")
+    print()
+
+    if record_baseline:
+        baseline = watcher.record_baseline()
+        print(
+            f"Baseline recorded: {len(baseline.executables)} executable(s), "
+            f"{len(baseline.pairs)} parent-child pair(s)."
+        )
+        return 0
+
+    if not watcher.baseline_path.exists():
+        print("No baseline yet. Run 'bioaegis watch --baseline' to learn this machine.")
+        print()
+
+    if once:
+        _watch_pass(watcher)
+        return 0
+
+    print(f"Continuous observation every {interval:g}s. Press Ctrl+C to stop.")
+    print()
+    seen: set[tuple[int, str, tuple[str, ...]]] = set()
+    try:
+        while True:
+            _watch_pass(watcher, seen)
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print("BIOAEGIS process watch stopped.")
+        return 0
 
 
 def _update_command(apply_update: bool) -> int:
@@ -192,6 +265,11 @@ def main() -> None:
     dashboard.add_argument("--host", default="127.0.0.1", help="Bind address (default: loopback only)")
     dashboard.add_argument("--port", type=int, default=8765, help="HTTP port")
 
+    watch = subparsers.add_parser("watch", help="Observe running processes without acting")
+    watch.add_argument("--once", action="store_true", help="Run one pass and exit")
+    watch.add_argument("--baseline", action="store_true", help="Record the normal process baseline")
+    watch.add_argument("--interval", type=float, default=5.0, help="Seconds between passes in continuous mode")
+
     quarantine = subparsers.add_parser("quarantine", help="Inspect or safely restore quarantined files")
     quarantine_subparsers = quarantine.add_subparsers(dest="quarantine_action", required=True)
     quarantine_subparsers.add_parser("list", help="List quarantined files")
@@ -221,6 +299,8 @@ def main() -> None:
     if args.command == "dashboard":
         dashboard_serve(host=args.host, port=args.port)
         return
+    if args.command == "watch":
+        raise SystemExit(_watch_command(args.once, args.baseline, args.interval))
     if args.command == "quarantine":
         raise SystemExit(_quarantine_command(args.quarantine_action, getattr(args, "path", None)))
     if args.command == "redteam":
