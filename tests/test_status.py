@@ -3,6 +3,52 @@ import shutil
 from pathlib import Path
 
 FIXTURE_STATUS = Path(__file__).resolve().parent / "fixtures" / "status.json"
+FIXTURE_PROC = Path(__file__).resolve().parent / "fixtures" / "proc"
+
+
+def _stat_line(pid: int, name: str, ppid: int, start: int) -> str:
+    return (
+        f"{pid} ({name}) S {ppid} {pid} {pid} 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 "
+        f"{start} 1000000 100 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+    )
+
+
+def _add_process(proc, pid, executable, ppid=200, start=9500):
+    directory = proc / str(pid)
+    directory.mkdir()
+    (directory / "status").write_text(
+        f"Name:\ttool\nState:\tS (sleeping)\nPid:\t{pid}\nPPid:\t{ppid}\n"
+        "Uid:\t1000\t1000\t1000\t1000\n",
+        encoding="utf-8",
+    )
+    (directory / "stat").write_text(_stat_line(pid, "tool", ppid, start), encoding="utf-8")
+    (directory / "exe").symlink_to(executable)
+
+
+def _use_watcher(monkeypatch, tmp_path):
+    """Point the dashboard at a fixture /proc tree and a fresh baseline."""
+    import bioaegis.dashboard as dashboard
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE_PROC, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    monkeypatch.setattr(dashboard, "_process_watcher", lambda: watcher)
+    return watcher
+
+
+def _http_request(server, method, path, body=None):
+    import http.client
+
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+    headers = {"Content-Type": "application/x-www-form-urlencoded"} if body is not None else {}
+    connection.request(method, path, body=body, headers=headers)
+    response = connection.getresponse()
+    payload = json.loads(response.read().decode("utf-8"))
+    connection.close()
+    return response.status, payload
 
 
 def _install_fixture(monkeypatch, tmp_path):
@@ -84,6 +130,85 @@ def test_protection_status_includes_process_pass(monkeypatch, tmp_path):
     assert processes["flagged"][0]["reason"].endswith(".")
 
 
+def test_watch_snapshot_and_accept_one(monkeypatch, tmp_path):
+    from bioaegis.dashboard import accept_request, watch_snapshot
+
+    watcher = _use_watcher(monkeypatch, tmp_path)
+    snapshot = watch_snapshot()
+    assert snapshot["baseline"] is True
+    assert [item["executable"] for item in snapshot["unseen"]] == ["/usr/bin/newtool"]
+    assert snapshot["unseen"][0]["signals"] == ["unseen-process"]
+    assert snapshot["unseen"][0]["risky"] is False
+
+    status, payload = accept_request("/usr/bin/newtool", accept_all=False, force=False)
+    assert status == 200
+    assert payload["accepted"] == ["/usr/bin/newtool"]
+    assert payload["count"] == 1
+    assert payload["baseline_count"] == len(watcher.load_baseline().executables)
+    assert watch_snapshot()["unseen"] == []
+
+
+def test_accept_endpoint_refuses_risky_program_without_force(monkeypatch, tmp_path):
+    from bioaegis.dashboard import accept_request
+
+    watcher = _use_watcher(monkeypatch, tmp_path)
+    before = watcher.load_baseline()
+
+    status, payload = accept_request("/tmp/.hidden-dropper", accept_all=False, force=False)
+    assert status == 409
+    assert payload["ok"] is False
+    assert payload["flagged"][0]["pid"] == 4242
+    assert {"network-connection", "temp-execution"} <= set(payload["flagged"][0]["signals"])
+    assert watcher.load_baseline().executables == before.executables
+
+    status, payload = accept_request("/tmp/.hidden-dropper", accept_all=False, force=True)
+    assert status == 200
+    assert payload["accepted"] == ["/tmp/.hidden-dropper"]
+    assert payload["flagged"][0]["pid"] == 4242
+
+
+def test_accept_all_endpoint_adds_every_unseen(monkeypatch, tmp_path):
+    from bioaegis.dashboard import accept_request
+
+    watcher = _use_watcher(monkeypatch, tmp_path)
+    _add_process(watcher.proc_root, 801, "/usr/bin/secondtool", start=9600)
+
+    status, payload = accept_request("", accept_all=True, force=False)
+    assert status == 200
+    assert set(payload["accepted"]) == {"/usr/bin/newtool", "/usr/bin/secondtool"}
+    assert payload["count"] == 2
+
+
+def test_watch_endpoints_are_routed(monkeypatch, tmp_path):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import bioaegis.dashboard as dashboard
+
+    _use_watcher(monkeypatch, tmp_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard._Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, snapshot = _http_request(server, "GET", "/api/watch")
+        assert status == 200
+        assert snapshot["baseline"] is True
+        assert [item["executable"] for item in snapshot["unseen"]] == ["/usr/bin/newtool"]
+
+        status, payload = _http_request(
+            server, "POST", "/api/watch/accept", "path=%2Fusr%2Fbin%2Fnewtool"
+        )
+        assert status == 200
+        assert payload["accepted"] == ["/usr/bin/newtool"]
+        assert payload["count"] == 1
+
+        status, snapshot = _http_request(server, "GET", "/api/watch")
+        assert snapshot["unseen"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_dashboard_assets_show_process_section():
     import bioaegis.dashboard as dashboard
 
@@ -102,3 +227,8 @@ def test_dashboard_assets_show_process_section():
         assert f'id="{element}"' in html
     assert "processTable(processes.flagged)" in script
     assert "esc(p.reason)" in script
+    assert 'id="process-unseen"' in html
+    assert 'id="process-accept-all"' in html
+    assert "unseenTable" in script
+    assert "/api/watch/accept" in script
+    assert "local helper is not running" in script
