@@ -100,7 +100,11 @@ class ProtectionService:
         # telemetry pass replaces this with the real state.
         self._tamper_state = "manual"
         self._tamper_issues: tuple[str, ...] = ()
-        self._install_root = Path(__file__).resolve().parents[1]
+        # The official installer writes the manifest at BIOAEGIS_HOME. A pip
+        # install has no such variable, so fall back to the package folder.
+        self._install_root = Path(
+            os.environ.get("BIOAEGIS_HOME", Path(__file__).resolve().parents[1])
+        ).resolve()
 
     def stop(self, *_args: object) -> None:
         self._stop = True

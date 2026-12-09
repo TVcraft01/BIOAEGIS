@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -110,10 +111,15 @@ def _doctor_checks() -> list[tuple[bool, str]]:
     ))
 
     unit = Path.home() / ".config" / "systemd" / "user" / "bioaegis-user.service"
-    checks.append((
-        unit.is_file(),
-        f"Service unit {unit}" + ("" if unit.is_file() else " is not installed (run install.sh)"),
-    ))
+    if unit.is_file():
+        checks.append((True, f"Service unit {unit}"))
+    elif shutil.which("systemctl") is None:
+        checks.append((
+            False,
+            "Service unit: systemd is not installed (start the guard with 'bioaegis protect')",
+        ))
+    else:
+        checks.append((False, f"Service unit {unit} is not installed (run install.sh)"))
     return checks
 
 

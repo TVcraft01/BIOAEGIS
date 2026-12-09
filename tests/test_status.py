@@ -357,6 +357,14 @@ def test_doctor_bad_case(monkeypatch, tmp_path, capsys):
     assert "✗" in output
 
 
+def test_protection_uses_bioaegis_home_for_manifest(monkeypatch, tmp_path):
+    from bioaegis.protection import ProtectionService
+
+    monkeypatch.setenv("BIOAEGIS_HOME", str(tmp_path))
+    service = ProtectionService(roots=(tmp_path,), sweep_interval=60.0, telemetry_interval=60.0)
+    assert service._install_root == tmp_path.resolve()
+
+
 def test_doctor_fix_on_fresh_home(monkeypatch, tmp_path, capsys):
     from types import SimpleNamespace
 

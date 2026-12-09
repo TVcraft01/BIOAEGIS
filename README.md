@@ -192,7 +192,15 @@ From any directory:
 curl -fsSL https://raw.githubusercontent.com/TVcraft01/BIOAEGIS/main/install.sh | bash
 ```
 
-After installation, BIOAEGIS is configured to start itself. No manual activation command is required.
+After installation, BIOAEGIS is configured to start itself. No manual activation command is required. The installer writes only inside your home folder and does not use sudo.
+
+To remove BIOAEGIS and keep your config and quarantine:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TVcraft01/BIOAEGIS/main/install.sh | bash -s -- --uninstall
+```
+
+Add `--purge` to remove the config folder and the quarantine too.
 
 For development installations, install the package directly with pip instead.
 

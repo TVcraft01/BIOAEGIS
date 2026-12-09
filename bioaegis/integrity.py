@@ -9,7 +9,15 @@ from pathlib import Path
 
 
 def _key(path: Path) -> bytes:
+    created = not path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if created:
+        # The key lives in the BIOAEGIS config folder. Keep that folder
+        # private when this function is the first to create it.
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
     if not path.exists():
         path.write_bytes(os.urandom(32))
         path.chmod(0o600)

