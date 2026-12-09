@@ -213,6 +213,39 @@ def test_watch_endpoints_are_routed(monkeypatch, tmp_path):
         server.server_close()
 
 
+def test_revoke_endpoint_is_routed(monkeypatch, tmp_path):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    import bioaegis.dashboard as dashboard
+    from bioaegis.dashboard import accept_request, watch_snapshot
+
+    watcher = _use_watcher(monkeypatch, tmp_path)
+    accept_request("/usr/bin/newtool", accept_all=False, force=False)
+    assert watch_snapshot()["unseen"] == []
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard._Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, payload = _http_request(
+            server, "POST", "/api/watch/revoke", "path=%2Fusr%2Fbin%2Fnewtool"
+        )
+        assert status == 200
+        assert payload["revoked"] == "/usr/bin/newtool"
+        assert payload["baseline_count"] == len(watcher.load_baseline().executables)
+        assert [item["executable"] for item in watch_snapshot()["unseen"]] == ["/usr/bin/newtool"]
+
+        status, payload = _http_request(
+            server, "POST", "/api/watch/revoke", "path=%2Fusr%2Fbin%2Fnot-there"
+        )
+        assert status == 404
+        assert payload["ok"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_dashboard_assets_show_process_section():
     import bioaegis.dashboard as dashboard
 
@@ -239,3 +272,5 @@ def test_dashboard_assets_show_process_section():
     assert 'id="process-accepted"' in html
     assert 'id="process-log"' in html
     assert "acceptedTable" in script
+    assert "/api/watch/revoke" in script
+    assert "Confirm remove" in script

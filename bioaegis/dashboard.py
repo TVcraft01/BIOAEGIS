@@ -61,6 +61,7 @@ def watch_snapshot() -> dict[str, object]:
             "executable": entry.executable,
             "mode": entry.mode,
             "signals": list(entry.signals),
+            "reason": entry.reason,
         }
         for entry in entries[-5:]
     ]
@@ -87,6 +88,27 @@ def watch_snapshot() -> dict[str, object]:
         "baseline_count": len(baseline.executables),
         "unseen": [_process_entry(item) for item in unseen],
         **log_fields,
+    }
+
+
+def revoke_request(path: str, reason: str = "") -> tuple[int, dict[str, object]]:
+    """Remove one path from the baseline from the dashboard.
+
+    Only the baseline and the log change. No file or status entry is touched.
+    """
+    if not path:
+        return 400, {"ok": False, "message": "A path is required."}
+
+    watcher = _process_watcher()
+    result = watcher.revoke(path, reason)
+    if result.baseline is None:
+        return 404, {"ok": False, "message": f"Not in the baseline: {path}"}
+
+    return 200, {
+        "ok": True,
+        "revoked": result.revoked,
+        "baseline_count": len(result.baseline.executables),
+        "message": f"Removed {result.revoked} from the baseline.",
     }
 
 
@@ -198,6 +220,25 @@ class _Handler(BaseHTTPRequestHandler):
             ]})
         self._json(404, {"error": "not found"})
 
+    def _revoke_process(self) -> None:
+        """Handle the dashboard's Remove buttons."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"ok": False, "message": "Invalid content length."})
+        if length > 4096:
+            return self._json(413, {"ok": False, "message": "Request too large."})
+        try:
+            raw = self.rfile.read(length).decode("utf-8", errors="strict")
+            form = parse_qs(raw, strict_parsing=False)
+        except (UnicodeDecodeError, ValueError):
+            return self._json(400, {"ok": False, "message": "Invalid request body."})
+        status, payload = revoke_request(
+            form.get("path", [""])[0],
+            form.get("reason", [""])[0],
+        )
+        self._json(status, payload)
+
     def _accept_process(self) -> None:
         """Handle the dashboard's accept controls."""
         try:
@@ -222,6 +263,8 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/watch/accept":
             return self._accept_process()
+        if path == "/api/watch/revoke":
+            return self._revoke_process()
         if path != "/api/scan":
             return self._json(404, {"error": "not found"})
         try:

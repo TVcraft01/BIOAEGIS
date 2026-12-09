@@ -102,6 +102,18 @@ class AcceptedEntry:
     executable: str
     mode: str
     signals: tuple[str, ...]
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class RevokeResult:
+    """What happened when the owner removed a path from the baseline.
+
+    A baseline of None means the path was not there and nothing changed.
+    """
+
+    revoked: str | None
+    baseline: ProcessBaseline | None
 
 
 class ProcessWatcher:
@@ -350,6 +362,37 @@ class ProcessWatcher:
         self.save_baseline(baseline)
         return baseline
 
+    def revoke(self, path: str, reason: str = "") -> RevokeResult:
+        """Remove one executable path and its pairs from the baseline.
+
+        Only the baseline and the log change. No file, status entry, or
+        quarantine record is touched.
+        """
+        baseline = self.load_baseline()
+        if baseline is None:
+            return RevokeResult(None, None)
+
+        target = os.path.abspath(os.path.expanduser(str(path)))
+        if target not in baseline.executables:
+            return RevokeResult(None, None)
+
+        executables = set(baseline.executables) - {target}
+        pairs = {pair for pair in baseline.pairs if pair[1] != target}
+        updated = ProcessBaseline(
+            frozenset(executables),
+            frozenset(pairs),
+            datetime.now(timezone.utc).isoformat(),
+        )
+        self.save_baseline(updated)
+
+        # Record the signals that were present when the owner revoked it.
+        signals: set[str] = set()
+        for item in self.collect():
+            if item.executable == target:
+                signals.update(self._signals(item, baseline))
+        self._write_log([(target, "revoked", signals, reason)])
+        return RevokeResult(target, updated)
+
     def review(
         self,
         facts: list[ProcessFacts] | None = None,
@@ -422,17 +465,31 @@ class ProcessWatcher:
         """Record each accepted path. Only the path and its signals are written."""
         if not paths:
             return
-        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         mode = "forced" if forced else "normal"
+        self._write_log([
+            (path, mode, signals_by_path.get(path, set()), "")
+            for path in paths
+        ])
+
+    def _write_log(self, entries: list[tuple[str, str, set[str], str]]) -> None:
+        """Write log lines in one shared format.
+
+        A reason is free text, so it is kept on one line and short. This keeps
+        the log a simple table that a person can read.
+        """
+        if not entries:
+            return
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         lines = []
-        for path in paths:
-            signals = ",".join(sorted(signals_by_path.get(path, set()))) or "-"
-            lines.append(f"{timestamp}\t{path}\t{mode}\t{signals}")
+        for path, mode, signals, reason in entries:
+            signal_text = ",".join(sorted(signals)) or "-"
+            reason_text = " ".join(str(reason).split())[:200]
+            lines.append(f"{timestamp}\t{path}\t{mode}\t{signal_text}\t{reason_text}")
         try:
             append_accept_log(self.accepted_log_path, lines)
         except OSError:
             # The baseline is already saved. A log write failure must not
-            # break the accept step.
+            # break the accept or revoke step.
             pass
 
     def evaluate(
@@ -527,16 +584,17 @@ def read_accept_log(path: Path) -> tuple[list[AcceptedEntry], int]:
         if not line.strip():
             continue
         parts = line.split("\t")
-        if len(parts) != 4:
+        if len(parts) not in (4, 5):
             corrupt += 1
             continue
-        timestamp, executable, mode, signals = parts
+        timestamp, executable, mode, signals = parts[:4]
+        reason = parts[4] if len(parts) == 5 else ""
         try:
             datetime.fromisoformat(timestamp)
         except ValueError:
             corrupt += 1
             continue
-        if not executable or mode not in {"normal", "forced"}:
+        if not executable or mode not in {"normal", "forced", "revoked"}:
             corrupt += 1
             continue
         entries.append(
@@ -545,6 +603,7 @@ def read_accept_log(path: Path) -> tuple[list[AcceptedEntry], int]:
                 executable,
                 mode,
                 tuple(item for item in signals.split(",") if item and item != "-"),
+                reason,
             )
         )
     return entries, corrupt

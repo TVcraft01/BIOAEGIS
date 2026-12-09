@@ -133,10 +133,33 @@ def _watch_accepted(watcher: ProcessWatcher) -> int:
 
     print(f"Accepted executables (newest last): {watcher.accepted_log_path}")
     print()
-    print(f"{'TIME':<25} {'MODE':<6} {'EXECUTABLE':<45} SIGNALS")
+    print(f"{'TIME':<25} {'MODE':<7} {'EXECUTABLE':<45} {'SIGNALS':<30} REASON")
     for entry in entries:
         signals = ", ".join(entry.signals) or "-"
-        print(f"{entry.timestamp:<25} {entry.mode:<6} {entry.executable:<45} {signals}")
+        print(
+            f"{entry.timestamp:<25} {entry.mode:<7} {entry.executable:<45} "
+            f"{signals:<30} {entry.reason or '-'}"
+        )
+    return 0
+
+
+def _watch_revoke(watcher: ProcessWatcher, path: str, reason: str) -> int:
+    if not path:
+        print("ERROR: a path is required for --revoke")
+        return 2
+    if watcher.load_baseline() is None:
+        print("No baseline yet. Nothing to revoke.")
+        return 2
+
+    result = watcher.revoke(path, reason)
+    if result.baseline is None:
+        print(f"Not in the baseline: {path}")
+        print("Nothing was changed.")
+        return 1
+
+    print(f"Removed: {result.revoked}")
+    print(f"Baseline now has {len(result.baseline.executables)} executable path(s).")
+    print(f"Log: {watcher.accepted_log_path}")
     return 0
 
 
@@ -220,6 +243,8 @@ def _watch_command(
     accepted: bool,
     accept: str | None,
     accept_all: bool,
+    revoke: str | None,
+    reason: str,
     force: bool,
 ) -> int:
     if interval <= 0:
@@ -233,6 +258,7 @@ def _watch_command(
             ("--accepted", accepted),
             ("--accept", accept is not None),
             ("--accept-all", accept_all),
+            ("--revoke", revoke is not None),
         ) if active
     ]
     if len(chosen) > 1:
@@ -240,6 +266,9 @@ def _watch_command(
         return 2
     if force and not accept and not accept_all:
         print("ERROR: --force is only used with --accept or --accept-all")
+        return 2
+    if reason and revoke is None:
+        print("ERROR: --reason is only used with --revoke")
         return 2
 
     watcher = ProcessWatcher()
@@ -260,6 +289,8 @@ def _watch_command(
         return _watch_accepted(watcher)
     if review:
         return _watch_review(watcher)
+    if revoke is not None:
+        return _watch_revoke(watcher, revoke, reason)
     if accept is not None or accept_all:
         return _watch_accept(watcher, accept, accept_all, force)
 
@@ -397,6 +428,8 @@ def main() -> None:
     watch.add_argument("--accepted", action="store_true", help="Show the acceptance log and exit")
     watch.add_argument("--accept", metavar="PATH", help="Add one executable path to the baseline")
     watch.add_argument("--accept-all", action="store_true", help="Add every unseen executable to the baseline")
+    watch.add_argument("--revoke", metavar="PATH", help="Remove one executable path from the baseline")
+    watch.add_argument("--reason", default="", help="Short reason for --revoke")
     watch.add_argument("--force", action="store_true", help="Allow a path with two or more signals")
     watch.add_argument("--interval", type=float, default=5.0, help="Seconds between passes in continuous mode")
 
@@ -433,7 +466,8 @@ def main() -> None:
         raise SystemExit(
             _watch_command(
                 args.once, args.baseline, args.interval,
-                args.review, args.accepted, args.accept, args.accept_all, args.force,
+                args.review, args.accepted, args.accept, args.accept_all,
+                args.revoke, args.reason, args.force,
             )
         )
     if args.command == "quarantine":

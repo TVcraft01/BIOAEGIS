@@ -208,11 +208,12 @@ def test_accept_writes_a_log_line(tmp_path):
 
     watcher.accept(["/usr/bin/newtool"])
 
-    fields = watcher.accepted_log_path.read_text(encoding="utf-8").strip().split("\t")
-    assert len(fields) == 4
+    fields = watcher.accepted_log_path.read_text(encoding="utf-8").rstrip("\n").split("\t")
+    assert len(fields) == 5
     assert fields[1] == "/usr/bin/newtool"
     assert fields[2] == "normal"
     assert fields[3] == "unseen-process"
+    assert fields[4] == ""
 
     entries, corrupt = read_accept_log(watcher.accepted_log_path)
     assert corrupt == 0
@@ -234,6 +235,66 @@ def test_forced_accept_is_marked_in_the_log(tmp_path):
     entries, _ = read_accept_log(watcher.accepted_log_path)
     assert entries[-1].mode == "forced"
     assert {"unseen-process", "temp-execution", "network-connection"} <= set(entries[-1].signals)
+
+
+def test_revoke_removes_path_and_parent_pairs(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    watcher.accept(["/usr/bin/newtool"])
+    assert ("/usr/bin/bash", "/usr/bin/newtool") in watcher.load_baseline().pairs
+
+    result = watcher.revoke("/usr/bin/newtool")
+    assert result.revoked == "/usr/bin/newtool"
+    assert result.baseline is not None
+
+    loaded = watcher.load_baseline()
+    assert "/usr/bin/newtool" not in loaded.executables
+    assert ("/usr/bin/bash", "/usr/bin/newtool") not in loaded.pairs
+
+    unseen = {item.pid: item for item in watcher.review()}
+    assert 800 in unseen
+    assert "unseen-process" in unseen[800].signals
+
+
+def test_revoke_missing_path_changes_nothing(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    before = watcher.load_baseline()
+
+    result = watcher.revoke("/usr/bin/not-there")
+    assert result.revoked is None
+    assert result.baseline is None
+    assert watcher.load_baseline().executables == before.executables
+    assert not watcher.accepted_log_path.exists()
+
+
+def test_revoke_writes_a_log_line_with_reason(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher, read_accept_log
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    watcher.accept(["/usr/bin/newtool"])
+
+    watcher.revoke("/usr/bin/newtool", reason="wrong choice")
+
+    entries, corrupt = read_accept_log(watcher.accepted_log_path)
+    assert corrupt == 0
+    assert [entry.mode for entry in entries] == ["normal", "revoked"]
+    assert entries[-1].executable == "/usr/bin/newtool"
+    assert entries[-1].reason == "wrong choice"
+    assert entries[-1].signals == ()
 
 
 def test_corrupt_log_line_is_skipped(tmp_path):
