@@ -357,6 +357,159 @@ def test_doctor_bad_case(monkeypatch, tmp_path, capsys):
     assert "✗" in output
 
 
+def test_doctor_fix_on_fresh_home(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / "Documents").mkdir()
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=False, database_present=False, database_age_days=None),
+    )
+
+    assert cli._doctor_fix_command() == 1
+    output = capsys.readouterr().out
+    config = home / ".config" / "bioaegis"
+    assert config.is_dir()
+    assert config.stat().st_mode & 0o777 == 0o700
+    assert (config / "process-baseline.json").is_file()
+    assert "will do this" in output
+    assert "Create the config folder" in output
+    assert "Record the process baseline" in output
+    assert "sudo apt install clamav" in output
+    assert "install.sh" in output
+    assert not (home / ".config" / "systemd" / "user" / "bioaegis-user.service").exists()
+
+
+def test_doctor_fix_noop(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config" / "bioaegis"
+    config.mkdir(parents=True)
+    config.chmod(0o700)
+    baseline = config / "process-baseline.json"
+    baseline.write_text('{"marker": true}\n', encoding="utf-8")
+    (home / "Documents").mkdir()
+    unit = home / ".config" / "systemd" / "user"
+    unit.mkdir(parents=True)
+    (unit / "bioaegis-user.service").write_text("[Unit]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=True, database_present=True, database_age_days=1.0),
+    )
+
+    assert cli._doctor_fix_command() == 0
+    output = capsys.readouterr().out
+    assert "Nothing to fix." in output
+    assert "All checks passed." in output
+    assert baseline.read_text(encoding="utf-8") == '{"marker": true}\n'
+    assert config.stat().st_mode & 0o777 == 0o700
+
+
+def test_doctor_fix_closes_an_open_config_folder(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config" / "bioaegis"
+    config.mkdir(parents=True)
+    config.chmod(0o755)
+    (config / "process-baseline.json").write_text("{}\n", encoding="utf-8")
+    (home / "Documents").mkdir()
+    unit = home / ".config" / "systemd" / "user"
+    unit.mkdir(parents=True)
+    (unit / "bioaegis-user.service").write_text("[Unit]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=True, database_present=True, database_age_days=1.0),
+    )
+
+    assert cli._doctor_fix_command() == 0
+    output = capsys.readouterr().out
+    assert "Set the config folder" in output
+    assert config.stat().st_mode & 0o777 == 0o700
+
+
+def test_doctor_fix_refuses_clamav_and_unit(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / "Documents").mkdir()
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=False, database_present=False, database_age_days=None),
+    )
+
+    assert cli._doctor_fix_command() == 1
+    output = capsys.readouterr().out
+    assert "sudo apt install clamav && sudo freshclam" in output
+    assert (
+        "curl -fsSL https://raw.githubusercontent.com/TVcraft01/BIOAEGIS/main/install.sh | bash"
+        in output
+    )
+    assert not (home / ".config" / "systemd" / "user" / "bioaegis-user.service").exists()
+
+
+def test_doctor_fix_error_returns_2(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config" / "bioaegis"
+    config.parent.mkdir(parents=True)
+    config.write_text("not a folder", encoding="utf-8")
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=False, database_present=False, database_age_days=None),
+    )
+
+    assert cli._doctor_fix_command() == 2
+    assert "ERROR:" in capsys.readouterr().out
+
+
+def test_doctor_without_fix_changes_nothing(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / "Documents").mkdir()
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=False, database_present=False, database_age_days=None),
+    )
+
+    assert cli._doctor_command() == 1
+    assert not (home / ".config" / "bioaegis").exists()
+
+
 def test_scan_exit_codes(tmp_path):
     from bioaegis.__main__ import _scan_command
 

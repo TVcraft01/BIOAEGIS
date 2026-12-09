@@ -77,3 +77,4 @@ kill %1 %2
   `OK (manual install)` and says the tamper check only covers the official
   installer. This is expected. The official `install.sh` writes the manifest.
 - Run `$B doctor` to check the setup. It prints one line for each item.
+- Run `$B doctor --fix` to create the config folder and the process baseline.

@@ -57,8 +57,8 @@ def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
     return 1 if any(result.confidence_level == "HIGH" for result in results) else 0
 
 
-def _doctor_command() -> int:
-    """Check the common setup problems and print one line for each."""
+def _doctor_checks() -> list[tuple[bool, str]]:
+    """Build the doctor checklist. This function changes nothing."""
     checks: list[tuple[bool, str]] = []
 
     version = sys.version_info
@@ -114,7 +114,12 @@ def _doctor_command() -> int:
         unit.is_file(),
         f"Service unit {unit}" + ("" if unit.is_file() else " is not installed (run install.sh)"),
     ))
+    return checks
 
+
+def _doctor_command() -> int:
+    """Check the common setup problems and print one line for each."""
+    checks = _doctor_checks()
     for ok, text in checks:
         print(f"[{'✓' if ok else '✗'}] {text}")
 
@@ -123,6 +128,74 @@ def _doctor_command() -> int:
     if failed:
         print(f"{failed} check(s) failed.")
         return 1
+    print("All checks passed.")
+    return 0
+
+
+def _doctor_fix_command() -> int:
+    """Fix the two safe items, then run the same checks again.
+
+    Only the config folder and the process baseline are changed. Both are
+    local files that BIOAEGIS owns. ClamAV and the systemd unit change the
+    machine, so the owner must install them.
+    """
+    config = Path.home() / ".config" / "bioaegis"
+    watcher = ProcessWatcher()
+    fixes: list[str] = []
+
+    if not config.is_dir():
+        fixes.append(f"Create the config folder {config} with mode 700.")
+    elif config.stat().st_mode & 0o077:
+        fixes.append(f"Set the config folder {config} to mode 700.")
+    if not watcher.baseline_path.is_file():
+        fixes.append(f"Record the process baseline at {watcher.baseline_path}.")
+
+    if not fixes:
+        print("Nothing to fix. The config folder and the process baseline are in place.")
+        print()
+    else:
+        print("BIOAEGIS doctor --fix will do this:")
+        for line in fixes:
+            print(f"  - {line}")
+        print()
+        try:
+            if not config.is_dir():
+                config.mkdir(parents=True, exist_ok=True)
+            config.chmod(0o700)
+            if not watcher.baseline_path.is_file():
+                watcher.record_baseline()
+        except OSError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        print("Done.")
+        print()
+
+    checks = _doctor_checks()
+    for ok, text in checks:
+        print(f"[{'✓' if ok else '✗'}] {text}")
+    failed = sum(1 for ok, _ in checks if not ok)
+    print()
+
+    # These two items are never changed by --fix. Tell the owner the exact
+    # command instead of guessing on their machine.
+    clam = clamav_status()
+    if not clam.available:
+        print("ClamAV is optional. To install it on Debian or Ubuntu, run:")
+        print("  sudo apt install clamav && sudo freshclam")
+    elif not clam.database_present or (clam.database_age_days or 0.0) > 7:
+        print("ClamAV signatures are missing or old. To refresh them, run:")
+        print("  sudo freshclam")
+
+    unit = Path.home() / ".config" / "systemd" / "user" / "bioaegis-user.service"
+    if not unit.is_file():
+        print("The service unit is installed by the official installer. To install it, run:")
+        print("  curl -fsSL https://raw.githubusercontent.com/TVcraft01/BIOAEGIS/main/install.sh | bash")
+
+    if failed:
+        print()
+        print(f"{failed} check(s) still failed.")
+        return 1
+    print()
     print("All checks passed.")
     return 0
 
@@ -518,7 +591,8 @@ def main() -> None:
     restore = quarantine_subparsers.add_parser("restore", help="Restore one quarantined file")
     restore.add_argument("path")
 
-    subparsers.add_parser("doctor", help="Check the local setup and print one line for each item")
+    doctor = subparsers.add_parser("doctor", help="Check the local setup and print one line for each item")
+    doctor.add_argument("--fix", action="store_true", help="Create the config folder and the process baseline if they are missing")
     subparsers.add_parser("redteam", help="Run safe local red-team detection and memory tests")
     subparsers.add_parser("test", help="Run the test suite from a source checkout")
 
@@ -556,7 +630,7 @@ def main() -> None:
     if args.command == "quarantine":
         raise SystemExit(_quarantine_command(args.quarantine_action, getattr(args, "path", None)))
     if args.command == "doctor":
-        raise SystemExit(_doctor_command())
+        raise SystemExit(_doctor_fix_command() if args.fix else _doctor_command())
     if args.command == "redteam":
         raise SystemExit(redteam_run())
     if args.command == "test":

@@ -217,6 +217,9 @@ bioaegis test
 - `1`: one or more HIGH findings;
 - `2`: an error, such as a missing path.
 
+`bioaegis doctor --fix` creates the config folder and the process baseline
+if they are missing. It does not install ClamAV or the service unit.
+
 Continuous protection is normally managed by the installed user service rather than by manually launching `bioaegis protect`.
 
 ## Validation and evidence
