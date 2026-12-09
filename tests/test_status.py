@@ -145,7 +145,11 @@ def test_watch_snapshot_and_accept_one(monkeypatch, tmp_path):
     assert payload["accepted"] == ["/usr/bin/newtool"]
     assert payload["count"] == 1
     assert payload["baseline_count"] == len(watcher.load_baseline().executables)
-    assert watch_snapshot()["unseen"] == []
+    snapshot = watch_snapshot()
+    assert snapshot["unseen"] == []
+    assert snapshot["accepted"][-1]["executable"] == "/usr/bin/newtool"
+    assert snapshot["accepted"][-1]["mode"] == "normal"
+    assert snapshot["accepted_log"].endswith("accepted.log")
 
 
 def test_accept_endpoint_refuses_risky_program_without_force(monkeypatch, tmp_path):
@@ -232,3 +236,6 @@ def test_dashboard_assets_show_process_section():
     assert "unseenTable" in script
     assert "/api/watch/accept" in script
     assert "local helper is not running" in script
+    assert 'id="process-accepted"' in html
+    assert 'id="process-log"' in html
+    assert "acceptedTable" in script

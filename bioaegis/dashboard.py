@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .host_engine import HostEngine
 from .memory import ImmuneMemory
-from .process_watcher import ProcessFinding, ProcessWatcher
+from .process_watcher import ProcessFinding, ProcessWatcher, read_accept_log
 from .quarantine import Quarantine
 from .status import read_status
 
@@ -52,8 +52,24 @@ def _process_entry(item: ProcessFinding) -> dict[str, object]:
 
 
 def watch_snapshot() -> dict[str, object]:
-    """Return the currently unseen executables for the dashboard panel."""
+    """Return the unseen executables and the recent acceptance log."""
     watcher = _process_watcher()
+    entries, corrupt = read_accept_log(watcher.accepted_log_path)
+    recent = [
+        {
+            "timestamp": entry.timestamp,
+            "executable": entry.executable,
+            "mode": entry.mode,
+            "signals": list(entry.signals),
+        }
+        for entry in entries[-5:]
+    ]
+    log_fields = {
+        "accepted": recent,
+        "accepted_log": str(watcher.accepted_log_path),
+        "accepted_corrupt": corrupt,
+    }
+
     baseline = watcher.load_baseline()
     if baseline is None:
         return {
@@ -62,6 +78,7 @@ def watch_snapshot() -> dict[str, object]:
             "baseline_count": 0,
             "unseen": [],
             "message": "No baseline yet. Run 'bioaegis watch --baseline' first.",
+            **log_fields,
         }
     unseen = watcher.review(baseline=baseline)
     return {
@@ -69,6 +86,7 @@ def watch_snapshot() -> dict[str, object]:
         "baseline": True,
         "baseline_count": len(baseline.executables),
         "unseen": [_process_entry(item) for item in unseen],
+        **log_fields,
     }
 
 

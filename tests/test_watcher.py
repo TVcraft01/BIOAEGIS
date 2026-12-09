@@ -195,6 +195,111 @@ def test_accept_with_corrupt_baseline_starts_fresh(tmp_path):
     assert "/usr/bin/git" in loaded.executables
 
 
+def test_accept_writes_a_log_line(tmp_path):
+    from datetime import datetime
+
+    from bioaegis.process_watcher import ProcessWatcher, read_accept_log
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+
+    watcher.accept(["/usr/bin/newtool"])
+
+    fields = watcher.accepted_log_path.read_text(encoding="utf-8").strip().split("\t")
+    assert len(fields) == 4
+    assert fields[1] == "/usr/bin/newtool"
+    assert fields[2] == "normal"
+    assert fields[3] == "unseen-process"
+
+    entries, corrupt = read_accept_log(watcher.accepted_log_path)
+    assert corrupt == 0
+    assert len(entries) == 1
+    assert datetime.fromisoformat(entries[0].timestamp).utcoffset() is not None
+
+
+def test_forced_accept_is_marked_in_the_log(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher, read_accept_log
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 900, "/tmp/.new-dropper", socket_inode="30001")
+
+    watcher.accept(["/tmp/.new-dropper"], force=True)
+
+    entries, _ = read_accept_log(watcher.accepted_log_path)
+    assert entries[-1].mode == "forced"
+    assert {"unseen-process", "temp-execution", "network-connection"} <= set(entries[-1].signals)
+
+
+def test_corrupt_log_line_is_skipped(tmp_path):
+    from bioaegis.process_watcher import read_accept_log
+
+    log = tmp_path / "accepted.log"
+    log.write_text(
+        "2026-12-09T21:30:00+00:00\t/usr/bin/git\tnormal\t-\n"
+        "this line is broken\n"
+        "2026-12-09T21:31:00+00:00\t/usr/bin/git\tmaybe\t-\n",
+        encoding="utf-8",
+    )
+
+    entries, corrupt = read_accept_log(log)
+    assert len(entries) == 1
+    assert entries[0].executable == "/usr/bin/git"
+    assert corrupt == 2
+    assert read_accept_log(tmp_path / "missing.log") == ([], 0)
+
+
+def test_accept_log_is_capped(tmp_path):
+    from bioaegis.process_watcher import MAX_ACCEPT_LOG_LINES, append_accept_log
+
+    log = tmp_path / "accepted.log"
+    lines = [
+        f"2026-12-09T21:30:00+00:00\t/usr/bin/tool{index}\tnormal\t-"
+        for index in range(MAX_ACCEPT_LOG_LINES + 5)
+    ]
+    append_accept_log(log, lines)
+
+    content = log.read_text(encoding="utf-8").splitlines()
+    assert len(content) == MAX_ACCEPT_LOG_LINES
+    assert "\t/usr/bin/tool5\t" in content[0]
+    assert "\t/usr/bin/tool1004\t" in content[-1]
+    assert "\t/usr/bin/tool4\t" not in "\n".join(content)
+
+
+def test_accepted_view_prints_table_and_warns(tmp_path, capsys):
+    from bioaegis.__main__ import _watch_accepted
+    from bioaegis.process_watcher import ProcessWatcher
+
+    log = tmp_path / "accepted.log"
+    log.write_text(
+        "2026-12-09T21:30:00+00:00\t/usr/bin/git\tnormal\tunseen-process\n"
+        "broken line\n",
+        encoding="utf-8",
+    )
+    watcher = ProcessWatcher(proc_root=FIXTURE, baseline_path=tmp_path / "baseline.json")
+
+    assert _watch_accepted(watcher) == 0
+    output = capsys.readouterr().out
+    assert "Warning: skipped 1 corrupt line(s)" in output
+    assert "TIME" in output
+    assert "/usr/bin/git" in output
+    assert "normal" in output
+
+
+def test_accepted_view_says_nothing_accepted(tmp_path, capsys):
+    from bioaegis.__main__ import _watch_accepted
+    from bioaegis.process_watcher import ProcessWatcher
+
+    watcher = ProcessWatcher(proc_root=FIXTURE, baseline_path=tmp_path / "baseline.json")
+    assert _watch_accepted(watcher) == 0
+    assert "Nothing accepted yet." in capsys.readouterr().out
+
+
 def test_process_summary_counts_and_missing_baseline_note(tmp_path):
     from bioaegis.process_watcher import ProcessWatcher, summarize
 

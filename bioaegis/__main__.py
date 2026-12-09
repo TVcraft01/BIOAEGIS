@@ -15,7 +15,7 @@ from .clamav import clamav_status
 from .dashboard import serve as dashboard_serve
 from .host_engine import HostEngine
 from .monitor import Monitor
-from .process_watcher import ProcessWatcher
+from .process_watcher import ProcessWatcher, read_accept_log
 from .protection import run_protection
 from .quarantine import Quarantine
 from .redteam import run as redteam_run
@@ -123,6 +123,23 @@ def _watch_parent(item) -> str:
     return f"parent {item.parent_pid}" if item.parent_pid is not None else "parent unknown"
 
 
+def _watch_accepted(watcher: ProcessWatcher) -> int:
+    entries, corrupt = read_accept_log(watcher.accepted_log_path)
+    if corrupt:
+        print(f"Warning: skipped {corrupt} corrupt line(s) in {watcher.accepted_log_path}.")
+    if not entries:
+        print("Nothing accepted yet.")
+        return 0
+
+    print(f"Accepted executables (newest last): {watcher.accepted_log_path}")
+    print()
+    print(f"{'TIME':<25} {'MODE':<6} {'EXECUTABLE':<45} SIGNALS")
+    for entry in entries:
+        signals = ", ".join(entry.signals) or "-"
+        print(f"{entry.timestamp:<25} {entry.mode:<6} {entry.executable:<45} {signals}")
+    return 0
+
+
 def _watch_review(watcher: ProcessWatcher) -> int:
     if watcher.load_baseline() is None:
         print("No baseline yet. Run 'bioaegis watch --baseline' first.")
@@ -200,6 +217,7 @@ def _watch_command(
     record_baseline: bool,
     interval: float,
     review: bool,
+    accepted: bool,
     accept: str | None,
     accept_all: bool,
     force: bool,
@@ -212,6 +230,7 @@ def _watch_command(
         name for name, active in (
             ("--baseline", record_baseline),
             ("--review", review),
+            ("--accepted", accepted),
             ("--accept", accept is not None),
             ("--accept-all", accept_all),
         ) if active
@@ -237,6 +256,8 @@ def _watch_command(
         )
         return 0
 
+    if accepted:
+        return _watch_accepted(watcher)
     if review:
         return _watch_review(watcher)
     if accept is not None or accept_all:
@@ -373,6 +394,7 @@ def main() -> None:
     watch.add_argument("--once", action="store_true", help="Run one pass and exit")
     watch.add_argument("--baseline", action="store_true", help="Record the normal process baseline")
     watch.add_argument("--review", action="store_true", help="List unseen executables and exit")
+    watch.add_argument("--accepted", action="store_true", help="Show the acceptance log and exit")
     watch.add_argument("--accept", metavar="PATH", help="Add one executable path to the baseline")
     watch.add_argument("--accept-all", action="store_true", help="Add every unseen executable to the baseline")
     watch.add_argument("--force", action="store_true", help="Allow a path with two or more signals")
@@ -411,7 +433,7 @@ def main() -> None:
         raise SystemExit(
             _watch_command(
                 args.once, args.baseline, args.interval,
-                args.review, args.accept, args.accept_all, args.force,
+                args.review, args.accepted, args.accept, args.accept_all, args.force,
             )
         )
     if args.command == "quarantine":

@@ -19,6 +19,10 @@ from pathlib import Path, PurePosixPath
 
 DEFAULT_INTERVAL_SECONDS = 5.0
 DELETED_SUFFIX = " (deleted)"
+
+# Keep the last 1000 acceptance lines. A person can review that much, and a
+# cap stops the file from growing without limit on a long-lived machine.
+MAX_ACCEPT_LOG_LINES = 1000
 TEMP_ROOTS = ("/tmp/", "/var/tmp/", "/dev/shm/")
 STARTUP_MARKERS = ("/.config/autostart/", "/.config/systemd/user/")
 STARTUP_NAMES = frozenset({".profile", ".bash_profile", ".bash_login", ".bashrc", ".zshrc"})
@@ -88,6 +92,16 @@ class AcceptResult:
     accepted: tuple[str, ...]
     flagged: tuple[ProcessFinding, ...]
     baseline: ProcessBaseline | None
+
+
+@dataclass(frozen=True)
+class AcceptedEntry:
+    """One line from the acceptance log."""
+
+    timestamp: str
+    executable: str
+    mode: str
+    signals: tuple[str, ...]
 
 
 class ProcessWatcher:
@@ -325,6 +339,11 @@ class ProcessWatcher:
             return None
         return ProcessBaseline(executables, pairs, payload.get("updated_at"))
 
+    @property
+    def accepted_log_path(self) -> Path:
+        """The log sits beside the baseline, in the BIOAEGIS config folder."""
+        return self.baseline_path.with_name("accepted.log")
+
     def record_baseline(self) -> ProcessBaseline:
         """Read the machine now and save what normally runs."""
         baseline = self.learn(self.collect())
@@ -362,10 +381,12 @@ class ProcessWatcher:
         requested = {os.path.abspath(os.path.expanduser(str(value))) for value in executables}
 
         flagged: list[ProcessFinding] = []
+        signals_by_path: dict[str, set[str]] = {}
         for item in facts:
             if item.executable not in requested:
                 continue
             signals = self._signals(item, baseline)
+            signals_by_path.setdefault(item.executable, set()).update(signals)
             if len(signals) >= 2:
                 flagged.append(self._finding(item, signals))
 
@@ -388,7 +409,31 @@ class ProcessWatcher:
             datetime.now(timezone.utc).isoformat(),
         )
         self.save_baseline(updated)
-        return AcceptResult(tuple(sorted(requested)), tuple(flagged), updated)
+        accepted = tuple(sorted(requested))
+        self._write_accept_log(accepted, signals_by_path, forced=force and bool(flagged))
+        return AcceptResult(accepted, tuple(flagged), updated)
+
+    def _write_accept_log(
+        self,
+        paths: tuple[str, ...],
+        signals_by_path: dict[str, set[str]],
+        forced: bool,
+    ) -> None:
+        """Record each accepted path. Only the path and its signals are written."""
+        if not paths:
+            return
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        mode = "forced" if forced else "normal"
+        lines = []
+        for path in paths:
+            signals = ",".join(sorted(signals_by_path.get(path, set()))) or "-"
+            lines.append(f"{timestamp}\t{path}\t{mode}\t{signals}")
+        try:
+            append_accept_log(self.accepted_log_path, lines)
+        except OSError:
+            # The baseline is already saved. A log write failure must not
+            # break the accept step.
+            pass
 
     def evaluate(
         self,
@@ -444,6 +489,65 @@ class ProcessWatcher:
                 # observation, so they count as one signal, not two.
                 signals.add("unseen-process")
         return signals
+
+
+def append_accept_log(path: Path, lines: list[str]) -> None:
+    """Append acceptance lines and keep only the newest ones."""
+    try:
+        existing = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        existing = []
+    combined = (existing + lines)[-MAX_ACCEPT_LOG_LINES:]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix="accepted.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(combined) + "\n")
+        os.replace(temporary, path)
+        path.chmod(0o600)
+    finally:
+        try:
+            Path(temporary).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def read_accept_log(path: Path) -> tuple[list[AcceptedEntry], int]:
+    """Read the acceptance log and count lines that cannot be parsed."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], 0
+    except (OSError, UnicodeDecodeError):
+        return [], 1
+
+    entries: list[AcceptedEntry] = []
+    corrupt = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) != 4:
+            corrupt += 1
+            continue
+        timestamp, executable, mode, signals = parts
+        try:
+            datetime.fromisoformat(timestamp)
+        except ValueError:
+            corrupt += 1
+            continue
+        if not executable or mode not in {"normal", "forced"}:
+            corrupt += 1
+            continue
+        entries.append(
+            AcceptedEntry(
+                timestamp,
+                executable,
+                mode,
+                tuple(item for item in signals.split(",") if item and item != "-"),
+            )
+        )
+    return entries, corrupt
 
 
 def summarize(
