@@ -100,6 +100,22 @@ def write_manifest(root: str | Path, key_path: str | Path | None = None) -> Path
     return manifest_path(root_path)
 
 
+def integrity_state(
+    root: str | Path, key_path: str | Path | None = None
+) -> tuple[str, tuple[str, ...]]:
+    """Return 'ok', 'manual', or 'failed' for the installation manifest.
+
+    A missing manifest means the package was installed by hand, not by the
+    official installer. That is not a failure. A manifest that exists but
+    does not verify is a failure, so the check stays fail closed.
+    """
+    root_path = Path(root).resolve()
+    if not manifest_path(root_path).is_file() or not signature_path(root_path).is_file():
+        return "manual", ()
+    ok, issues = verify_manifest(root_path, key_path)
+    return ("ok" if ok else "failed"), issues
+
+
 def verify_manifest(root: str | Path, key_path: str | Path | None = None) -> tuple[bool, tuple[str, ...]]:
     root_path = Path(root).resolve()
     manifest = manifest_path(root_path)

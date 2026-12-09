@@ -325,7 +325,16 @@ class ProcessWatcher:
             "executables": sorted(baseline.executables),
             "pairs": [list(pair) for pair in sorted(baseline.pairs)],
         }
-        self.baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        parent = self.baseline_path.parent
+        created = not parent.exists()
+        parent.mkdir(parents=True, exist_ok=True)
+        if created:
+            # The baseline and the acceptance log are private. Keep the
+            # folder closed to other users on a new install.
+            try:
+                parent.chmod(0o700)
+            except OSError:
+                pass
         fd, temporary = tempfile.mkstemp(
             prefix="process-baseline.", suffix=".tmp", dir=self.baseline_path.parent
         )
@@ -555,7 +564,13 @@ def append_accept_log(path: Path, lines: list[str]) -> None:
     except (OSError, UnicodeDecodeError):
         existing = []
     combined = (existing + lines)[-MAX_ACCEPT_LOG_LINES:]
+    created = not path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if created:
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
     fd, temporary = tempfile.mkstemp(prefix="accepted.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

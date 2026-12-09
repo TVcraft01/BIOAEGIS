@@ -15,8 +15,8 @@ from .persistence_scanner import PersistenceScanner
 from .process_watcher import ProcessWatcher, summarize
 from .realtime import InotifyMonitor
 from .runtime_scanner import RuntimeScanner
-from .status import write_status
-from .tamper import verify_manifest
+from .status import protection_state, status_path, write_status
+from .tamper import integrity_state
 
 DEFAULT_EVENT_TIMEOUT = 0.35
 DEFAULT_SWEEP_INTERVAL = 60.0
@@ -96,7 +96,9 @@ class ProtectionService:
         self._findings = 0
         self._quarantined = 0
         self._last_error: str | None = None
-        self._tamper_ok = True
+        # "manual" means no installation manifest was found. The first
+        # telemetry pass replaces this with the real state.
+        self._tamper_state = "manual"
         self._tamper_issues: tuple[str, ...] = ()
         self._install_root = Path(__file__).resolve().parents[1]
 
@@ -104,17 +106,22 @@ class ProtectionService:
         self._stop = True
 
     def _state(self, running: bool, last_event: str | None = None, **extra: object) -> None:
-        status = "protected" if running and self._tamper_ok else ("degraded" if running else "stopped")
+        status, label, note = protection_state(
+            running, self._tamper_state, self._tamper_issues
+        )
         write_status(
             {
                 "status": status,
+                "state_label": label,
+                "state_note": note,
                 "running": running,
                 "pid": os.getpid(),
                 "roots": [str(root) for root in self.roots],
                 "findings": self._findings,
                 "quarantined": self._quarantined,
                 "last_error": self._last_error,
-                "tamper_ok": self._tamper_ok,
+                "tamper_ok": self._tamper_state != "failed",
+                "tamper_state": self._tamper_state,
                 "tamper_issues": list(self._tamper_issues),
                 "clamav": self.clamav.as_dict(),
                 "processes": self.process_status,
@@ -155,7 +162,7 @@ class ProtectionService:
             self._baseline_notice_shown = True
 
     def _telemetry_cycle(self) -> None:
-        self._tamper_ok, self._tamper_issues = verify_manifest(self._install_root)
+        self._tamper_state, self._tamper_issues = integrity_state(self._install_root)
         self.clamav = clamav_status()
         self._process_cycle()
         for item in self.runtime.scan():
@@ -177,19 +184,31 @@ class ProtectionService:
                     self._quarantined += 1
         self._last_sweep = time.time()
 
+    def startup_lines(self, first_run: bool) -> tuple[str, ...]:
+        """Return the short startup text. The first run explains the guard."""
+        if not first_run:
+            return (
+                f"BIOAEGIS protection: watching {len(self.roots)} location(s). "
+                "Press Ctrl+C to stop.",
+            )
+        folders = ", ".join(str(root) for root in self.roots)
+        return (
+            "BIOAEGIS guard, first run",
+            f"Watches: {folders}",
+            "Quarantines only at HIGH confidence, after a second check.",
+            "Never kills a process.",
+            f"Log: {status_path()}",
+            "Press Ctrl+C to stop.",
+        )
+
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         monitors = []
-        self._tamper_ok, self._tamper_issues = verify_manifest(self._install_root)
-        print(f"BIOAEGIS protection: watching {len(self.roots)} location(s)", flush=True)
-        for root in self.roots:
-            print(f"  {root}", flush=True)
-        print(
-            f"Sweep every {self.sweep_interval:g}s; telemetry every {self.telemetry_interval:g}s.",
-            flush=True,
-        )
-        print("Press Ctrl+C to stop.", flush=True)
+        first_run = not status_path().exists()
+        self._tamper_state, self._tamper_issues = integrity_state(self._install_root)
+        for line in self.startup_lines(first_run):
+            print(line, flush=True)
         self._state(True)
         try:
             for root in self.roots:

@@ -73,6 +73,7 @@ kill %1 %2
 
 - The console listens on `127.0.0.1` only.
 - ClamAV is optional. Without it, deep scans use the built-in analysis.
-- A pip install has no installation manifest. The console shows `DEGRADED` with
-  "installation manifest unavailable or malformed". This is expected for a
-  development install. The official `install.sh` writes the manifest.
+- A pip install has no installation manifest. The console shows
+  `OK (manual install)` and says the tamper check only covers the official
+  installer. This is expected. The official `install.sh` writes the manifest.
+- Run `$B doctor` to check the setup. It prints one line for each item.

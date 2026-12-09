@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +17,7 @@ from .dashboard import serve as dashboard_serve
 from .host_engine import HostEngine
 from .monitor import Monitor
 from .process_watcher import ProcessWatcher, read_accept_log
-from .protection import run_protection
+from .protection import protected_roots, run_protection
 from .quarantine import Quarantine
 from .redteam import run as redteam_run
 from .test_runner import run as test_run
@@ -51,6 +52,78 @@ def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
         if result.quarantine_record:
             print(f"     Quarantine: {result.quarantine_record.quarantine_path}")
         print()
+    # A script must be able to tell clean from found. LOW and MEDIUM
+    # findings stay exit 0; only a HIGH finding changes the exit code.
+    return 1 if any(result.confidence_level == "HIGH" for result in results) else 0
+
+
+def _doctor_command() -> int:
+    """Check the common setup problems and print one line for each."""
+    checks: list[tuple[bool, str]] = []
+
+    version = sys.version_info
+    checks.append((
+        version >= (3, 12),
+        f"Python {version.major}.{version.minor}.{version.micro} (need 3.12 or newer)",
+    ))
+
+    config = Path.home() / ".config" / "bioaegis"
+    if config.is_dir():
+        mode = config.stat().st_mode & 0o777
+        private = (mode & 0o077) == 0
+        checks.append((
+            private,
+            f"Config folder {config} mode {mode:o}" + ("" if private else " (should be 700)"),
+        ))
+    else:
+        checks.append((
+            False,
+            f"Config folder {config} is missing (run 'bioaegis watch --baseline')",
+        ))
+
+    clam = clamav_status()
+    if not clam.available:
+        checks.append((False, "ClamAV not installed (optional; deep scan uses built-in analysis)"))
+    elif not clam.database_present:
+        checks.append((False, "ClamAV found, but no signature database (run freshclam)"))
+    else:
+        age = clam.database_age_days or 0.0
+        fresh = age <= 7
+        checks.append((
+            fresh,
+            f"ClamAV database is {age:.1f} day(s) old" + ("" if fresh else " (run freshclam)"),
+        ))
+
+    watcher = ProcessWatcher()
+    baseline = watcher.baseline_path.is_file()
+    checks.append((
+        baseline,
+        f"Process baseline {watcher.baseline_path}"
+        + ("" if baseline else " is missing (run 'bioaegis watch --baseline')"),
+    ))
+
+    roots = protected_roots()
+    checks.append((
+        bool(roots),
+        "Watched folders: "
+        + (", ".join(str(root) for root in roots) if roots else "none found (create Documents, Desktop, or Downloads)"),
+    ))
+
+    unit = Path.home() / ".config" / "systemd" / "user" / "bioaegis-user.service"
+    checks.append((
+        unit.is_file(),
+        f"Service unit {unit}" + ("" if unit.is_file() else " is not installed (run install.sh)"),
+    ))
+
+    for ok, text in checks:
+        print(f"[{'✓' if ok else '✗'}] {text}")
+
+    failed = sum(1 for ok, _ in checks if not ok)
+    print()
+    if failed:
+        print(f"{failed} check(s) failed.")
+        return 1
+    print("All checks passed.")
     return 0
 
 
@@ -445,6 +518,7 @@ def main() -> None:
     restore = quarantine_subparsers.add_parser("restore", help="Restore one quarantined file")
     restore.add_argument("path")
 
+    subparsers.add_parser("doctor", help="Check the local setup and print one line for each item")
     subparsers.add_parser("redteam", help="Run safe local red-team detection and memory tests")
     subparsers.add_parser("test", help="Run the test suite from a source checkout")
 
@@ -481,6 +555,8 @@ def main() -> None:
         )
     if args.command == "quarantine":
         raise SystemExit(_quarantine_command(args.quarantine_action, getattr(args, "path", None)))
+    if args.command == "doctor":
+        raise SystemExit(_doctor_command())
     if args.command == "redteam":
         raise SystemExit(redteam_run())
     if args.command == "test":

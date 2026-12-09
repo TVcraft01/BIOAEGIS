@@ -246,6 +246,134 @@ def test_revoke_endpoint_is_routed(monkeypatch, tmp_path):
         server.server_close()
 
 
+def test_protection_state_labels_from_one_source():
+    from bioaegis.status import protection_state
+
+    assert protection_state(True, "ok") == (
+        "protected",
+        "OK",
+        "Installation integrity check passed.",
+    )
+
+    status, label, note = protection_state(True, "manual")
+    assert status == "manual"
+    assert label == "OK (manual install)"
+    assert "official installer" in note
+
+    status, label, note = protection_state(True, "failed", ("modified: bioaegis/x.py",))
+    assert status == "degraded"
+    assert label == "DEGRADED"
+    assert "modified: bioaegis/x.py" in note
+
+    assert protection_state(False, "ok")[0] == "stopped"
+
+
+def test_status_file_uses_the_same_labels(monkeypatch, tmp_path):
+    from bioaegis.protection import ProtectionService
+    from bioaegis.status import read_status
+
+    monkeypatch.setenv("BIOAEGIS_STATE_DIR", str(tmp_path / "state"))
+    service = ProtectionService(roots=(tmp_path,), sweep_interval=60.0, telemetry_interval=60.0)
+
+    service._tamper_state = "manual"
+    service._state(True)
+    data = read_status()
+    assert data["status"] == "manual"
+    assert data["state_label"] == "OK (manual install)"
+    assert data["tamper_ok"] is True
+    assert "official installer" in data["state_note"]
+
+    service._tamper_state = "failed"
+    service._tamper_issues = ("modified: bioaegis/x.py",)
+    service._state(True)
+    data = read_status()
+    assert data["status"] == "degraded"
+    assert data["state_label"] == "DEGRADED"
+    assert data["tamper_ok"] is False
+    assert "modified: bioaegis/x.py" in data["state_note"]
+
+
+def test_first_run_summary_is_short(monkeypatch, tmp_path):
+    from bioaegis.protection import ProtectionService
+
+    monkeypatch.setenv("BIOAEGIS_STATE_DIR", str(tmp_path / "state"))
+    service = ProtectionService(roots=(tmp_path,), sweep_interval=60.0, telemetry_interval=60.0)
+
+    lines = service.startup_lines(True)
+    assert len(lines) <= 6
+    text = "\n".join(lines)
+    assert "Watches:" in text
+    assert "HIGH confidence" in text
+    assert "Never kills a process." in text
+    assert "Log:" in text
+    assert len(service.startup_lines(False)) == 1
+
+
+def test_doctor_good_case(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config" / "bioaegis"
+    config.mkdir(parents=True)
+    config.chmod(0o700)
+    (config / "process-baseline.json").write_text("{}", encoding="utf-8")
+    (home / "Documents").mkdir()
+    unit = home / ".config" / "systemd" / "user"
+    unit.mkdir(parents=True)
+    (unit / "bioaegis-user.service").write_text("[Unit]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=True, database_present=True, database_age_days=1.0),
+    )
+
+    assert cli._doctor_command() == 0
+    output = capsys.readouterr().out
+    assert "All checks passed." in output
+    assert output.count("✓") == 6
+
+
+def test_doctor_bad_case(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    import bioaegis.__main__ as cli
+
+    home = tmp_path / "empty"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        cli,
+        "clamav_status",
+        lambda: SimpleNamespace(available=False, database_present=False, database_age_days=None),
+    )
+
+    assert cli._doctor_command() == 1
+    output = capsys.readouterr().out
+    assert "check(s) failed." in output
+    assert "✗" in output
+
+
+def test_scan_exit_codes(tmp_path):
+    from bioaegis.__main__ import _scan_command
+
+    normal = tmp_path / "hello.txt"
+    normal.write_text("hello\n", encoding="utf-8")
+    assert _scan_command(str(normal), False, False) == 0
+
+    eicar = tmp_path / "eicar.com.txt"
+    eicar.write_text(
+        "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",
+        encoding="utf-8",
+    )
+    assert _scan_command(str(eicar), False, False) == 1
+
+    assert _scan_command(str(tmp_path / "missing"), False, False) == 2
+
+
 def test_dashboard_assets_show_process_section():
     import bioaegis.dashboard as dashboard
 
@@ -274,3 +402,5 @@ def test_dashboard_assets_show_process_section():
     assert "acceptedTable" in script
     assert "/api/watch/revoke" in script
     assert "Confirm remove" in script
+    assert "state_label" in script
+    assert "state_note" in script

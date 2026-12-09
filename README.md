@@ -206,9 +206,16 @@ bioaegis scan ~/Downloads
 bioaegis scan ~/Downloads --deep
 bioaegis scan ~/Downloads --quarantine
 bioaegis audit ~/Downloads
+bioaegis doctor
 bioaegis redteam
 bioaegis test
 ```
+
+`bioaegis scan` exit codes:
+
+- `0`: no HIGH finding;
+- `1`: one or more HIGH findings;
+- `2`: an error, such as a missing path.
 
 Continuous protection is normally managed by the installed user service rather than by manually launching `bioaegis protect`.
 
