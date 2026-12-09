@@ -182,6 +182,14 @@ class ProtectionService:
         signal.signal(signal.SIGINT, self.stop)
         monitors = []
         self._tamper_ok, self._tamper_issues = verify_manifest(self._install_root)
+        print(f"BIOAEGIS protection: watching {len(self.roots)} location(s)", flush=True)
+        for root in self.roots:
+            print(f"  {root}", flush=True)
+        print(
+            f"Sweep every {self.sweep_interval:g}s; telemetry every {self.telemetry_interval:g}s.",
+            flush=True,
+        )
+        print("Press Ctrl+C to stop.", flush=True)
         self._state(True)
         try:
             for root in self.roots:

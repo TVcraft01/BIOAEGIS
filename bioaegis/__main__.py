@@ -32,6 +32,9 @@ def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
     print()
     try:
         results = engine.scan(target, quarantine=quarantine)
+    except FileNotFoundError:
+        print(f"ERROR: path not found: {target}")
+        return 2
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}")
         return 2
@@ -58,6 +61,9 @@ def _audit_command(target: str, deep: bool) -> int:
     print()
     try:
         report = Auditor(deep=deep).run(target)
+    except FileNotFoundError:
+        print(f"ERROR: path not found: {target}")
+        return 2
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}")
         return 2
@@ -417,7 +423,7 @@ def main() -> None:
     update = subparsers.add_parser("update", help="Check or apply a signed BIOAEGIS release")
     update.add_argument("--apply", action="store_true", help="Install a verified update")
 
-    dashboard = subparsers.add_parser("dashboard", help="Open the local BIOAEGIS security console")
+    dashboard = subparsers.add_parser("dashboard", help="Serve the local BIOAEGIS security console")
     dashboard.add_argument("--host", default="127.0.0.1", help="Bind address (default: loopback only)")
     dashboard.add_argument("--port", type=int, default=8765, help="HTTP port")
 
@@ -440,7 +446,7 @@ def main() -> None:
     restore.add_argument("path")
 
     subparsers.add_parser("redteam", help="Run safe local red-team detection and memory tests")
-    subparsers.add_parser("test", help="Run BIOAEGIS tests with its installed Python environment")
+    subparsers.add_parser("test", help="Run the test suite from a source checkout")
 
     args = parser.parse_args()
     if args.command == "scan":
@@ -450,18 +456,21 @@ def main() -> None:
     if args.command == "monitor":
         raise SystemExit(_monitor_command(args.target, args.interval, args.quarantine, args.deep, args.once))
     if args.command == "protect":
-        raise SystemExit(
-            run_protection(
-                sweep_interval=args.sweep_interval,
-                telemetry_interval=args.telemetry_interval,
-                deep=args.deep,
+        try:
+            raise SystemExit(
+                run_protection(
+                    sweep_interval=args.sweep_interval,
+                    telemetry_interval=args.telemetry_interval,
+                    deep=args.deep,
+                )
             )
-        )
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            raise SystemExit(2)
     if args.command == "update":
         raise SystemExit(_update_command(args.apply))
     if args.command == "dashboard":
-        dashboard_serve(host=args.host, port=args.port)
-        return
+        raise SystemExit(dashboard_serve(host=args.host, port=args.port))
     if args.command == "watch":
         raise SystemExit(
             _watch_command(

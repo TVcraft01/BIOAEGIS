@@ -303,14 +303,20 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
-def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
+def serve(host: str = "127.0.0.1", port: int = 8765) -> int:
     """Serve the local dashboard, loopback-only by default."""
-    server = ThreadingHTTPServer((host, port), _Handler)
-    print(f"BIOAEGIS dashboard: http://{host}:{port}")
-    print("Press Ctrl+C to stop.")
+    try:
+        server = ThreadingHTTPServer((host, port), _Handler)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        print(f"ERROR: cannot start the dashboard on {host}:{port}: {reason}")
+        return 1
+    print(f"BIOAEGIS dashboard: http://{host}:{port}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+    return 0
