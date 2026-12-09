@@ -42,7 +42,12 @@ SUSPICIOUS_PATTERNS = (
     # only reads from a temporary file does not match.
     ("suspicious-temp-execution", re.compile(rb"(?:^|[\r\n;&|(][ \t]*)(?:\./)?(?:/tmp/|/var/tmp/|/dev/shm/)\S+")),
     # A startup file is changed on the same line that downloads and runs code.
-    ("suspicious-persistence", re.compile(rb"(?:\.config/autostart/|systemd/user/|\.(?:profile|bashrc|zshrc)|crontab)[^\r\n]{0,160}(?:curl|wget)[^\r\n]{0,160}(?:\||;|&&)[ \t]*(?:sh|bash)\b")),
+    # The startup path can come before the download (a systemd unit) or after
+    # it (an append to ~/.bashrc), so both orders are checked.
+    ("suspicious-persistence", re.compile(
+        rb"(?:\.config/autostart/|systemd/user/|\.(?:profile|bashrc|zshrc)|crontab)[^\r\n]{0,160}(?:curl|wget)[^\r\n]{0,160}(?:\||;|&&)[ \t]*(?:sh|bash)\b"
+        rb"|(?:curl|wget)[^\r\n]{0,160}(?:\||;|&&)[ \t]*(?:sh|bash)\b[^\r\n]{0,160}(?:\.config/autostart/|systemd/user/|\.(?:profile|bashrc|zshrc)|crontab)"
+    )),
 )
 
 TEXT_EXTENSIONS = {

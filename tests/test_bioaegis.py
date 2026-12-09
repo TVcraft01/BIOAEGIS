@@ -290,7 +290,13 @@ def test_repository_tree_has_no_high_confidence_findings():
     from bioaegis.host_scanner import HostScanner
 
     root = Path(__file__).resolve().parents[1]
-    findings = HostScanner().scan(root)
+    # The malicious corpus contains signatures on purpose. A separate test
+    # checks that each of those files is detected.
+    malicious = (Path(__file__).resolve().parent / "corpus" / "malicious").resolve()
+    findings = [
+        item for item in HostScanner().scan(root)
+        if malicious not in item.path.resolve().parents
+    ]
     high = [str(item.path) for item in findings if item.score >= 80]
     assert high == [], f"BIOAEGIS reports its own files as high confidence: {high}"
 
@@ -413,6 +419,51 @@ def test_deep_scan_uses_clamscan_by_default(monkeypatch, tmp_path):
     assert len(findings) == 1
     assert "malware_signature" in findings[0].behaviors
     assert findings[0].score == 100
+
+
+def test_benign_corpus_is_scanned_without_medium_or_high_findings():
+    from pathlib import Path
+
+    from bioaegis.host_scanner import HostScanner
+
+    corpus = Path(__file__).resolve().parent / "corpus" / "benign"
+    scanner = HostScanner()
+
+    expected = {
+        path.resolve() for path in corpus.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
+    visited = {path.resolve() for path in scanner._walk(corpus)}
+    assert expected
+    assert expected <= visited, f"corpus files were skipped: {expected - visited}"
+
+    findings = scanner.scan(corpus)
+    # A score of 45 is the MEDIUM threshold.
+    flagged = [
+        (item.path.name, item.score, sorted(item.behaviors))
+        for item in findings if item.score >= 45
+    ]
+    assert flagged == [], f"benign corpus reached MEDIUM confidence: {flagged}"
+
+
+def test_malicious_corpus_is_still_detected():
+    from pathlib import Path
+
+    from bioaegis.host_scanner import HostScanner
+
+    corpus = Path(__file__).resolve().parent / "corpus" / "malicious"
+    expected = {
+        "download-run.sh": "download-and-execute",
+        "reverse-shell.sh": "reverse-shell",
+        "base64-to-shell.sh": "base64-payload",
+        "persistence.sh": "suspicious-persistence",
+        "eicar.com.txt": "eicar-test-signature",
+    }
+    scanner = HostScanner()
+    for name, behavior in expected.items():
+        findings = scanner.scan(corpus / name)
+        labels = set().union(*(item.behaviors for item in findings))
+        assert behavior in labels, f"{name}: expected {behavior}, got {sorted(labels)}"
 
 
 def test_network_scanner_decodes_fixture(tmp_path):
