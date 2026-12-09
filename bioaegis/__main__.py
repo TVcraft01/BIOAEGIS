@@ -119,9 +119,108 @@ def _watch_pass(watcher: ProcessWatcher, seen: set[tuple[int, str, tuple[str, ..
     print()
 
 
-def _watch_command(once: bool, record_baseline: bool, interval: float) -> int:
+def _watch_parent(item) -> str:
+    return f"parent {item.parent_pid}" if item.parent_pid is not None else "parent unknown"
+
+
+def _watch_review(watcher: ProcessWatcher) -> int:
+    if watcher.load_baseline() is None:
+        print("No baseline yet. Run 'bioaegis watch --baseline' first.")
+        return 0
+
+    unseen = watcher.review()
+    if not unseen:
+        print("No unseen executables.")
+        return 0
+
+    print("Unseen executables:")
+    for item in unseen:
+        print(
+            f"[{item.pid}] {item.executable} ({_watch_parent(item)}) "
+            f"signals: {', '.join(sorted(item.signals))}"
+        )
+    print(f"{len(unseen)} unseen process(es).")
+    return 0
+
+
+def _watch_accept(
+    watcher: ProcessWatcher,
+    accept: str | None,
+    accept_all: bool,
+    force: bool,
+) -> int:
+    if accept_all:
+        baseline = watcher.load_baseline()
+        if baseline is None:
+            print("No baseline yet. Run 'bioaegis watch --baseline' first, then review.")
+            return 2
+        unseen = watcher.review(baseline=baseline)
+        if not unseen:
+            print("No unseen executables to accept.")
+            return 0
+        print("Unseen executables:")
+        for item in unseen:
+            print(
+                f"[{item.pid}] {item.executable} ({_watch_parent(item)}) "
+                f"signals: {', '.join(sorted(item.signals))}"
+            )
+        print()
+        paths = sorted({item.executable for item in unseen})
+    else:
+        if not accept:
+            print("ERROR: a path is required for --accept")
+            return 2
+        paths = [accept]
+
+    result = watcher.accept(paths, force=force)
+    if result.baseline is None:
+        print("Cannot accept these programs without --force:")
+        for item in result.flagged:
+            print(f"[{item.pid}] {item.confidence} {item.executable}: {', '.join(sorted(item.signals))}")
+            print(f"     why: {item.reason}")
+        print("Nothing was changed. Review the signals, then repeat with --force if you are sure.")
+        return 1
+
+    if result.flagged:
+        print("WARNING: accepted with two or more signals (--force):")
+        for item in result.flagged:
+            print(f"[{item.pid}] {item.confidence} {item.executable}: {', '.join(sorted(item.signals))}")
+            print(f"     why: {item.reason}")
+        print()
+
+    for path in result.accepted:
+        print(f"Added: {path}")
+    print(f"Added {len(result.accepted)} executable path(s) to the baseline.")
+    print(f"Baseline: {watcher.baseline_path}")
+    return 0
+
+
+def _watch_command(
+    once: bool,
+    record_baseline: bool,
+    interval: float,
+    review: bool,
+    accept: str | None,
+    accept_all: bool,
+    force: bool,
+) -> int:
     if interval <= 0:
         print("ERROR: interval must be greater than zero")
+        return 2
+
+    chosen = [
+        name for name, active in (
+            ("--baseline", record_baseline),
+            ("--review", review),
+            ("--accept", accept is not None),
+            ("--accept-all", accept_all),
+        ) if active
+    ]
+    if len(chosen) > 1:
+        print(f"ERROR: use only one of {', '.join(chosen)}")
+        return 2
+    if force and not accept and not accept_all:
+        print("ERROR: --force is only used with --accept or --accept-all")
         return 2
 
     watcher = ProcessWatcher()
@@ -137,6 +236,11 @@ def _watch_command(once: bool, record_baseline: bool, interval: float) -> int:
             f"{len(baseline.pairs)} parent-child pair(s)."
         )
         return 0
+
+    if review:
+        return _watch_review(watcher)
+    if accept is not None or accept_all:
+        return _watch_accept(watcher, accept, accept_all, force)
 
     if not watcher.baseline_path.exists():
         print("No baseline yet. Run 'bioaegis watch --baseline' to learn this machine.")
@@ -268,6 +372,10 @@ def main() -> None:
     watch = subparsers.add_parser("watch", help="Observe running processes without acting")
     watch.add_argument("--once", action="store_true", help="Run one pass and exit")
     watch.add_argument("--baseline", action="store_true", help="Record the normal process baseline")
+    watch.add_argument("--review", action="store_true", help="List unseen executables and exit")
+    watch.add_argument("--accept", metavar="PATH", help="Add one executable path to the baseline")
+    watch.add_argument("--accept-all", action="store_true", help="Add every unseen executable to the baseline")
+    watch.add_argument("--force", action="store_true", help="Allow a path with two or more signals")
     watch.add_argument("--interval", type=float, default=5.0, help="Seconds between passes in continuous mode")
 
     quarantine = subparsers.add_parser("quarantine", help="Inspect or safely restore quarantined files")
@@ -300,7 +408,12 @@ def main() -> None:
         dashboard_serve(host=args.host, port=args.port)
         return
     if args.command == "watch":
-        raise SystemExit(_watch_command(args.once, args.baseline, args.interval))
+        raise SystemExit(
+            _watch_command(
+                args.once, args.baseline, args.interval,
+                args.review, args.accept, args.accept_all, args.force,
+            )
+        )
     if args.command == "quarantine":
         raise SystemExit(_quarantine_command(args.quarantine_action, getattr(args, "path", None)))
     if args.command == "redteam":

@@ -84,6 +84,117 @@ def test_read_only_startup_fd_is_not_a_write(tmp_path):
     assert facts[650].startup_write is False
 
 
+def _add_process(proc, pid, executable, ppid=200, start=9500, socket_inode=None):
+    directory = proc / str(pid)
+    directory.mkdir()
+    (directory / "status").write_text(
+        f"Name:\ttool\nState:\tS (sleeping)\nPid:\t{pid}\nPPid:\t{ppid}\n"
+        "Uid:\t1000\t1000\t1000\t1000\n",
+        encoding="utf-8",
+    )
+    (directory / "stat").write_text(_stat_line(pid, "tool", ppid, start), encoding="utf-8")
+    (directory / "exe").symlink_to(executable)
+    if socket_inode is not None:
+        (directory / "fd").mkdir()
+        (directory / "fd" / "3").symlink_to(f"socket:[{socket_inode}]")
+
+
+def test_review_lists_unseen_processes_with_signals(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    _add_process(proc, 900, "/tmp/.new-dropper", socket_inode="30001")
+
+    unseen = {item.pid: item for item in watcher.review()}
+    assert set(unseen) == {800, 900}
+    assert unseen[800].signals == frozenset({"unseen-process"})
+    assert unseen[800].parent_pid == 200
+    assert {"unseen-process", "temp-execution", "network-connection"} <= unseen[900].signals
+
+
+def test_accept_one_path_adds_it_and_its_parent_pair(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+
+    result = watcher.accept(["/usr/bin/newtool"])
+    assert result.accepted == ("/usr/bin/newtool",)
+    assert result.flagged == ()
+    assert result.baseline is not None
+
+    loaded = watcher.load_baseline()
+    assert loaded is not None
+    assert "/usr/bin/newtool" in loaded.executables
+    assert ("/usr/bin/bash", "/usr/bin/newtool") in loaded.pairs
+    assert watcher.review() == []
+
+
+def test_accept_all_records_every_unseen_executable(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    _add_process(proc, 800, "/usr/bin/newtool")
+    _add_process(proc, 801, "/usr/bin/secondtool", start=9600)
+
+    paths = [item.executable for item in watcher.review()]
+    result = watcher.accept(paths)
+
+    assert set(result.accepted) == {"/usr/bin/newtool", "/usr/bin/secondtool"}
+    assert watcher.review() == []
+
+
+def test_accept_refuses_two_signals_without_force(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=tmp_path / "baseline.json")
+    watcher.record_baseline()
+    before = watcher.load_baseline()
+    _add_process(proc, 900, "/tmp/.new-dropper", socket_inode="30001")
+
+    refused = watcher.accept(["/tmp/.new-dropper"])
+    assert refused.accepted == ()
+    assert refused.baseline is None
+    assert [item.pid for item in refused.flagged] == [900]
+    assert watcher.load_baseline().executables == before.executables
+
+    forced = watcher.accept(["/tmp/.new-dropper"], force=True)
+    assert forced.accepted == ("/tmp/.new-dropper",)
+    assert forced.baseline is not None
+    assert "/tmp/.new-dropper" in watcher.load_baseline().executables
+    assert [item.pid for item in forced.flagged] == [900]
+
+
+def test_accept_with_corrupt_baseline_starts_fresh(tmp_path):
+    from bioaegis.process_watcher import ProcessWatcher
+
+    proc = tmp_path / "proc"
+    shutil.copytree(FIXTURE, proc, symlinks=True)
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text("{not json", encoding="utf-8")
+    watcher = ProcessWatcher(proc_root=proc, baseline_path=baseline_path)
+
+    assert watcher.review() == []
+    result = watcher.accept(["/usr/bin/git"])
+    assert result.accepted == ("/usr/bin/git",)
+
+    loaded = watcher.load_baseline()
+    assert loaded is not None
+    assert "/usr/bin/git" in loaded.executables
+
+
 def test_process_summary_counts_and_missing_baseline_note(tmp_path):
     from bioaegis.process_watcher import ProcessWatcher, summarize
 

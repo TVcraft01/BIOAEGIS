@@ -78,6 +78,18 @@ class ProcessFinding:
     reason: str
 
 
+@dataclass(frozen=True)
+class AcceptResult:
+    """What happened when the owner accepted one or more paths.
+
+    A baseline of None means the request was refused and nothing changed.
+    """
+
+    accepted: tuple[str, ...]
+    flagged: tuple[ProcessFinding, ...]
+    baseline: ProcessBaseline | None
+
+
 class ProcessWatcher:
     """Read /proc, learn a baseline, and compare later runs against it."""
 
@@ -319,6 +331,65 @@ class ProcessWatcher:
         self.save_baseline(baseline)
         return baseline
 
+    def review(
+        self,
+        facts: list[ProcessFacts] | None = None,
+        baseline: ProcessBaseline | None = None,
+    ) -> list[ProcessFinding]:
+        """List running programs that are not in the baseline."""
+        if facts is None:
+            facts = self.collect()
+        if baseline is None:
+            baseline = self.load_baseline()
+        if baseline is None:
+            return []
+        return [
+            item for item in self.evaluate(facts, baseline)
+            if "unseen-process" in item.signals
+        ]
+
+    def accept(self, executables: list[str] | set[str], force: bool = False) -> AcceptResult:
+        """Add executable paths to the baseline and save it.
+
+        A running program with two or more signals is refused unless force is
+        true. The status history is not touched; only the baseline file
+        changes.
+        """
+        facts = self.collect()
+        baseline = self.load_baseline()
+        # Keep the path text stable. Do not resolve symlinks, because /proc
+        # reports the path that the kernel used to start the program.
+        requested = {os.path.abspath(os.path.expanduser(str(value))) for value in executables}
+
+        flagged: list[ProcessFinding] = []
+        for item in facts:
+            if item.executable not in requested:
+                continue
+            signals = self._signals(item, baseline)
+            if len(signals) >= 2:
+                flagged.append(self._finding(item, signals))
+
+        if flagged and not force:
+            return AcceptResult((), tuple(flagged), None)
+
+        known_executables = set(baseline.executables) if baseline else set()
+        known_pairs = set(baseline.pairs) if baseline else set()
+        known_executables.update(requested)
+
+        # Add the parent-child pairs seen for these paths. Without them the
+        # pair check would keep a newly accepted program unseen.
+        for item in facts:
+            if item.executable in requested and item.parent_executable:
+                known_pairs.add((item.parent_executable, item.executable))
+
+        updated = ProcessBaseline(
+            frozenset(known_executables),
+            frozenset(known_pairs),
+            datetime.now(timezone.utc).isoformat(),
+        )
+        self.save_baseline(updated)
+        return AcceptResult(tuple(sorted(requested)), tuple(flagged), updated)
+
     def evaluate(
         self,
         facts: list[ProcessFacts],
@@ -333,21 +404,23 @@ class ProcessWatcher:
             signals = self._signals(item, baseline)
             if not signals:
                 continue
-            score, confidence = _confidence(signals)
-            findings.append(
-                ProcessFinding(
-                    pid=item.pid,
-                    executable=item.executable,
-                    parent_pid=item.parent_pid,
-                    user=item.user,
-                    age_seconds=item.age_seconds,
-                    signals=frozenset(signals),
-                    score=score,
-                    confidence=confidence,
-                    reason=_reason(signals),
-                )
-            )
+            findings.append(self._finding(item, signals))
         return findings
+
+    @staticmethod
+    def _finding(item: ProcessFacts, signals: set[str]) -> ProcessFinding:
+        score, confidence = _confidence(signals)
+        return ProcessFinding(
+            pid=item.pid,
+            executable=item.executable,
+            parent_pid=item.parent_pid,
+            user=item.user,
+            age_seconds=item.age_seconds,
+            signals=frozenset(signals),
+            score=score,
+            confidence=confidence,
+            reason=_reason(signals),
+        )
 
     def scan(self, baseline: ProcessBaseline | None = None) -> list[ProcessFinding]:
         return self.evaluate(self.collect(), baseline)
