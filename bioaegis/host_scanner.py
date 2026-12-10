@@ -11,7 +11,12 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
-from .archive_scanner import ARCHIVE_SUFFIXES, inspect as inspect_archive
+from .archive_scanner import (
+    MAX_ARCHIVE_BYTES,
+    MAX_DEPTH,
+    is_archive,
+    open_bytes,
+)
 from .clamav import clamav_status
 from .confidence import fuse
 
@@ -106,17 +111,18 @@ class HostScanner:
 
         findings: list[HostFinding] = []
         for path in files:
-            finding = self._inspect(path, clamav_hits)
-            if finding is not None:
-                findings.append(finding)
+            findings.extend(self._inspect(path, clamav_hits))
         return findings
 
     def _walk(self, root: Path):
         skip_names = {
             ".cache", ".npm", ".cargo", ".rustup", ".venv", "node_modules",
-            "__pycache__", ".gradle", ".m2", ".git", ".pytest_cache",
-            ".mypy_cache", ".ruff_cache",
-        }
+                        "__pycache__", ".gradle", ".m2", ".git", ".pytest_cache",
+                ".mypy_cache", ".ruff_cache",
+                # The test set from tools/make-testset.sh holds EICAR on
+                # purpose. It is never committed. Scan a sample directly.
+                ".testset",
+            }
         for current, dirs, files in os.walk(root, followlinks=False):
             dirs[:] = [
                 d for d in dirs
@@ -127,6 +133,7 @@ class HostScanner:
                 # project's own tests as malware. Scan such a file directly
                 # to check detection.
                 and not (d in {"fixtures", "corpus"} and Path(current).name == "tests")
+                and d != ".testset"
                 # Generated package metadata repeats the documentation text.
                 and not d.endswith(".egg-info")
             ]
@@ -136,11 +143,11 @@ class HostScanner:
                     continue
                 yield path
 
-    def _inspect(self, path: Path, clamav_hits: dict[Path, str]) -> HostFinding | None:
+    def _inspect(self, path: Path, clamav_hits: dict[Path, str]) -> list[HostFinding]:
         try:
             stat = path.stat()
         except (OSError, PermissionError):
-            return None
+            return []
 
         behaviors: set[str] = set()
         evidence: list[str] = []
@@ -157,52 +164,143 @@ class HostScanner:
             behaviors.add("malware_signature")
             evidence.append(f"ClamAV: {clamav}")
 
-        if path.suffix.lower() in ARCHIVE_SUFFIXES:
-            for marker in inspect_archive(str(path)):
-                behaviors.add(marker)
-                evidence.append(marker)
+        if is_archive(path.name):
+            return self._archive_findings(path, behaviors, evidence)
 
-        sample = b""
         should_read = self.deep or bool(stat.st_mode & 0o111) or path.suffix.lower() in TEXT_EXTENSIONS
-        if not should_read and not self.deep:
+        if not should_read:
             try:
                 with path.open("rb") as handle:
                     sniff = handle.read(NORMAL_SNIFF_BYTES)
             except (OSError, PermissionError):
-                return None
+                return []
             if not self._is_text_like(path, sniff):
-                return self._finding_if_scored(path, behaviors, evidence, clamav)
-            should_read = True
+                finding = self._finding_if_scored(path, behaviors, evidence, clamav)
+                return [finding] if finding is not None else []
 
-        if should_read:
-            try:
-                with path.open("rb") as handle:
-                    sample = handle.read(self.max_bytes)
-            except (OSError, PermissionError):
-                return None
+        try:
+            with path.open("rb") as handle:
+                sample = handle.read(self.max_bytes)
+        except (OSError, PermissionError):
+            return []
 
-            if EICAR_TEST_SIGNATURE in sample:
-                behaviors.add("eicar-test-signature")
-                evidence.append("EICAR test signature")
+        found, found_evidence = self._content_marks(path, sample)
+        behaviors |= found
+        evidence.extend(found_evidence)
+        finding = self._finding_if_scored(path, behaviors, evidence, clamav)
+        return [finding] if finding is not None else []
 
-            if (
-                path.suffix.lower() not in DOCUMENT_EXTENSIONS
-                and self._is_text_like(path, sample[:TEXT_SAMPLE_BYTES])
-            ):
-                # Python strings are data. Mask them so that a pattern table or
-                # a test fixture is not reported as a command. A string passed
-                # to a shell runner is kept, because that text can really run.
-                analysed = (
-                    self._python_without_strings(sample)
-                    if path.suffix.lower() == ".py"
-                    else sample
-                )
-                for label, pattern in SUSPICIOUS_PATTERNS:
-                    if pattern.search(analysed):
-                        behaviors.add(label)
-                        evidence.append(label)
+    def _content_marks(self, virtual: Path, sample: bytes) -> tuple[set[str], list[str]]:
+        """Run the content checks on bytes that may come from inside an archive."""
+        behaviors: set[str] = set()
+        evidence: list[str] = []
+        if EICAR_TEST_SIGNATURE in sample:
+            behaviors.add("eicar-test-signature")
+            evidence.append("EICAR test signature")
 
-        return self._finding_if_scored(path, behaviors, evidence, clamav)
+        if (
+            virtual.suffix.lower() not in DOCUMENT_EXTENSIONS
+            and self._is_text_like(virtual, sample[:TEXT_SAMPLE_BYTES])
+        ):
+            # Python strings are data. Mask them so that a pattern table or
+            # a test fixture is not reported as a command. A string passed
+            # to a shell runner is kept, because that text can really run.
+            analysed = (
+                self._python_without_strings(sample)
+                if virtual.suffix.lower() == ".py"
+                else sample
+            )
+            for label, pattern in SUSPICIOUS_PATTERNS:
+                if pattern.search(analysed):
+                    behaviors.add(label)
+                    evidence.append(label)
+        return behaviors, evidence
+
+    def _archive_findings(
+        self, path: Path, behaviors: set[str], evidence: list[str]
+    ) -> list[HostFinding]:
+        """Open one archive and scan every member with the same checks."""
+        try:
+            raw = path.read_bytes()
+        except (OSError, PermissionError):
+            return []
+        if len(raw) > MAX_ARCHIVE_BYTES:
+            finding = self._finding_if_scored(
+                path,
+                behaviors | {"archive-limit"},
+                evidence + [
+                    f"the archive is {len(raw)} bytes; the read cap is "
+                    f"{MAX_ARCHIVE_BYTES} bytes, so it was not opened"
+                ],
+                None,
+            )
+            return [finding] if finding is not None else []
+        return self._scan_archive(str(path), path.name, raw, behaviors, evidence, 1)
+
+    def _scan_archive(
+        self,
+        label: str,
+        name: str,
+        raw: bytes,
+        inherited: set[str],
+        inherited_evidence: list[str],
+        depth: int,
+    ) -> list[HostFinding]:
+        view = open_bytes(name, raw)
+        findings: list[HostFinding] = []
+        container = inherited | set(view.markers)
+        if container:
+            finding = self._bytes_finding(
+                label, container, inherited_evidence + list(view.notes), raw
+            )
+            if finding is not None:
+                findings.append(finding)
+        for member in view.members:
+            virtual = f"{label}:{member.name}"
+            if is_archive(member.name):
+                if depth >= MAX_DEPTH:
+                    finding = self._bytes_finding(
+                        virtual,
+                        {"archive-depth-limit"},
+                        [
+                            f"this archive is nested deeper than {MAX_DEPTH} "
+                            "levels, so it was not opened"
+                        ],
+                        member.data,
+                    )
+                    if finding is not None:
+                        findings.append(finding)
+                else:
+                    findings.extend(
+                        self._scan_archive(virtual, member.name, member.data, set(), [], depth + 1)
+                    )
+                continue
+            found, found_evidence = self._content_marks(
+                Path(member.name), member.data[: self.max_bytes]
+            )
+            finding = self._bytes_finding(virtual, found, found_evidence, member.data)
+            if finding is not None:
+                findings.append(finding)
+        return findings
+
+    def _bytes_finding(
+        self,
+        label: str,
+        behaviors: set[str],
+        evidence: list[str],
+        data: bytes,
+    ) -> HostFinding | None:
+        """Build a finding for a member, with the path inside the archive."""
+        confidence = fuse(behaviors)
+        if confidence.score == 0:
+            return None
+        return HostFinding(
+            Path(label),
+            hashlib.sha256(data).hexdigest(),
+            frozenset(behaviors),
+            confidence.score,
+            tuple(sorted(set(evidence))),
+        )
 
     def _finding_if_scored(
         self,

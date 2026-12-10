@@ -75,6 +75,8 @@ the desktop window on a real display.
 - [docs/TRY_IT.md](docs/TRY_IT.md) — a first run with the EICAR test file.
 - [docs/BENCH.md](docs/BENCH.md) — speed and memory on one real machine, and
   how to repeat it.
+- [docs/DETECTION.md](docs/DETECTION.md) — a harmless test set with EICAR in
+  every archive format, and what the scan found.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how it works.
 - [SECURITY.md](SECURITY.md) — report a vulnerability.
 - [LICENSE](LICENSE) — MIT.
