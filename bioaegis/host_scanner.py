@@ -122,10 +122,11 @@ class HostScanner:
                 d for d in dirs
                 if d not in skip_names
                 and not (Path(current) / d).is_symlink()
-                # Test fixtures contain attack text on purpose. A sweep that
-                # visits them would report the project's own tests as malware.
-                # Scan a fixture file directly to check detection.
-                and not (d == "fixtures" and Path(current).name == "tests")
+                # Test fixtures and the malicious corpus contain attack text
+                # on purpose. A sweep that visits them would report the
+                # project's own tests as malware. Scan such a file directly
+                # to check detection.
+                and not (d in {"fixtures", "corpus"} and Path(current).name == "tests")
                 # Generated package metadata repeats the documentation text.
                 and not d.endswith(".egg-info")
             ]

@@ -304,6 +304,18 @@ def test_repository_tree_has_no_high_confidence_findings():
     assert high == [], f"BIOAEGIS reports its own files as high confidence: {high}"
 
 
+def test_repository_tree_scan_reports_no_findings():
+    from pathlib import Path
+
+    from bioaegis.host_scanner import HostScanner
+
+    root = Path(__file__).resolve().parents[1]
+    # The test corpus holds attack text on purpose and is skipped in a sweep.
+    # A full scan of our own tree must stay quiet: zero warnings, not one.
+    findings = [(str(item.path), item.score) for item in HostScanner().scan(root)]
+    assert findings == [], f"BIOAEGIS reports its own tree: {findings}"
+
+
 def test_pattern_definitions_and_fixtures_are_not_threats(tmp_path):
     from bioaegis.host_scanner import HostScanner
 
