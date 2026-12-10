@@ -4,28 +4,22 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, paths
-from .audit import Auditor
-from .clamav import clamav_status
-from .dashboard import serve as dashboard_serve
-from .host_engine import HostEngine
-from .monitor import Monitor
-from .process_watcher import ProcessWatcher, read_accept_log
-from .protection import protected_roots, run_protection
-from .quarantine import Quarantine
-from .redteam import run as redteam_run
-from .test_runner import run as test_run
-from .tui import run
+from . import __version__
+
+# The heavy parts of the program are imported inside the command that needs
+# them. This keeps ``--version`` and ``--help`` quick: they answer before the
+# scanner, the dashboard, or the desktop code is loaded.
 
 
 def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
+    from .clamav import clamav_status
+    from .host_engine import HostEngine
+
     engine = HostEngine(deep=deep)
     print(f"BIOAEGIS scan: {target}")
     print(f"Quarantine: {'ENABLED' if quarantine else 'DISABLED (detection only)'}")
@@ -58,8 +52,21 @@ def _scan_command(target: str, quarantine: bool, deep: bool) -> int:
     return 1 if any(result.confidence_level == "HIGH" for result in results) else 0
 
 
+def clamav_status():
+    """Return the ClamAV status, and load ClamAV only when doctor runs."""
+    from .clamav import clamav_status as real_status
+
+    return real_status()
+
+
 def _doctor_checks() -> list[tuple[bool, str]]:
     """Build the doctor checklist. This function changes nothing."""
+    import shutil
+
+    from . import paths
+    from .process_watcher import ProcessWatcher
+    from .protection import protected_roots
+
     checks: list[tuple[bool, str]] = []
 
     version = sys.version_info
@@ -145,6 +152,9 @@ def _doctor_fix_command() -> int:
     local files that BIOAEGIS owns. ClamAV and the systemd unit change the
     machine, so the owner must install them.
     """
+    from . import paths
+    from .process_watcher import ProcessWatcher
+
     config = paths.config_dir()
     watcher = ProcessWatcher()
     fixes: list[str] = []
@@ -207,6 +217,9 @@ def _doctor_fix_command() -> int:
 
 
 def _audit_command(target: str, deep: bool) -> int:
+    from .audit import Auditor
+    from .clamav import clamav_status
+
     print(f"BIOAEGIS audit: {target}")
     print(f"Mode: {'DEEP' if deep else 'NORMAL'}")
     print(f"Signatures: {clamav_status().summary()}")
@@ -238,6 +251,8 @@ def _audit_command(target: str, deep: bool) -> int:
 
 
 def _monitor_command(target: str, interval: float, quarantine: bool, deep: bool, once: bool) -> int:
+    from .monitor import Monitor
+
     try:
         return Monitor(target, interval=interval, deep=deep).run(quarantine=quarantine, once=once)
     except (OSError, ValueError) as exc:
@@ -281,7 +296,9 @@ def _watch_parent(item) -> str:
     return f"parent {item.parent_pid}" if item.parent_pid is not None else "parent unknown"
 
 
-def _watch_accepted(watcher: ProcessWatcher) -> int:
+def _watch_accepted(watcher) -> int:
+    from .process_watcher import read_accept_log
+
     entries, corrupt = read_accept_log(watcher.accepted_log_path)
     if corrupt:
         print(f"Warning: skipped {corrupt} corrupt line(s) in {watcher.accepted_log_path}.")
@@ -405,6 +422,8 @@ def _watch_command(
     reason: str,
     force: bool,
 ) -> int:
+    from .process_watcher import ProcessWatcher
+
     if interval <= 0:
         print("ERROR: interval must be greater than zero")
         return 2
@@ -517,6 +536,10 @@ def _update_command(apply_update: bool) -> int:
 
 
 def _quarantine_command(action: str, path: str | None) -> int:
+    from datetime import datetime, timezone
+
+    from .quarantine import Quarantine
+
     quarantine = Quarantine()
     try:
         records = quarantine.list()
@@ -556,7 +579,6 @@ def _migrate_once() -> None:
 
 
 def main() -> None:
-    _migrate_once()
     parser = argparse.ArgumentParser(prog="bioaegis", description="BIOAEGIS biological-inspired defensive system")
     parser.add_argument("--version", action="version", version=f"BIOAEGIS {__version__}")
     subparsers = parser.add_subparsers(dest="command")
@@ -612,7 +634,10 @@ def main() -> None:
     subparsers.add_parser("redteam", help="Run safe local red-team detection and memory tests")
     subparsers.add_parser("test", help="Run the test suite from a source checkout")
 
+    # ``--version`` and ``--help`` stop inside parse_args, before this line.
+    # They never touch the data folder or the scanner.
     args = parser.parse_args()
+    _migrate_once()
     if args.command == "scan":
         raise SystemExit(_scan_command(args.target, args.quarantine, args.deep))
     if args.command == "audit":
@@ -620,6 +645,8 @@ def main() -> None:
     if args.command == "monitor":
         raise SystemExit(_monitor_command(args.target, args.interval, args.quarantine, args.deep, args.once))
     if args.command == "protect":
+        from .protection import run_protection
+
         try:
             raise SystemExit(
                 run_protection(
@@ -634,6 +661,8 @@ def main() -> None:
     if args.command == "update":
         raise SystemExit(_update_command(args.apply))
     if args.command == "dashboard":
+        from .dashboard import serve as dashboard_serve
+
         raise SystemExit(dashboard_serve(host=args.host, port=args.port))
     if args.command == "watch":
         raise SystemExit(
@@ -648,9 +677,15 @@ def main() -> None:
     if args.command == "doctor":
         raise SystemExit(_doctor_fix_command() if args.fix else _doctor_command())
     if args.command == "redteam":
+        from .redteam import run as redteam_run
+
         raise SystemExit(redteam_run())
     if args.command == "test":
+        from .test_runner import run as test_run
+
         raise SystemExit(test_run())
+    from .tui import run
+
     run()
 
 

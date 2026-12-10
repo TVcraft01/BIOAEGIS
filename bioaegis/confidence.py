@@ -34,6 +34,7 @@ WEIGHTS = {
     "archive-depth-limit": 6,
     "archive-no-tool": 6,
     "archive-unreadable": 6,
+    "split-signature": 90,
     "base64-payload": 10,
     "hidden_executable": 8,
     "executable": 3,

@@ -100,6 +100,14 @@ import re
 # A pattern table is data. It must not be reported as a command.
 PATTERNS = (("connect-back", re.compile(rb"connect-back")),)
 EOF
+# Two harmless lookalikes with part names: the halves of a text file, and
+# the halves of a fixed binary block. The joined content must stay quiet.
+printf 'The quick brown fox jumps over the lazy dog.\n' > "$work/textfile"
+head -c 25 "$work/textfile" > "$out/clean/notes.part1"
+tail -c +26 "$work/textfile" > "$out/clean/notes.part2"
+printf '\000\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017' > "$work/blob"
+head -c 8 "$work/blob" > "$out/clean/blob.001"
+tail -c +9 "$work/blob" > "$out/clean/blob.002"
 ( cd "$out/clean" && zip -q -X bundle.zip notes.txt && tar -czf notes.tar.gz notes.txt )
 
 printf 'Test set: %s\n' "$out"
@@ -132,4 +140,19 @@ if [ "$scan" -eq 1 ]; then
         fi
         printf '| %s | %s | %s | %s |\n' "$(basename "$file")" "$result" "$code" "${first:-no finding}"
     done
+
+    # A split signature only shows up when the folder is scanned, because the
+    # scanner joins neighbouring part files.
+    printf '\nSplit check on the found folder:\n'
+    folder_output="$("$program" scan "$out/found" 2>&1)" || true
+    printf '%s\n' "$folder_output" | grep -B3 -A2 'split-signature' || echo "  no split finding"
+
+    printf '\nClean folder scan:\n'
+    clean_output="$("$program" scan "$out/clean" 2>&1)" || true
+    if printf '%s\n' "$clean_output" | grep -q '^\['; then
+        printf '  WARNING: the clean folder reported a finding\n'
+        printf '%s\n' "$clean_output" | grep -A3 '^\['
+    else
+        printf '  clean: no findings\n'
+    fi
 fi

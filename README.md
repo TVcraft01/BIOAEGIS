@@ -66,7 +66,7 @@ immunity to a privileged attacker. See [docs/VALIDATION.md](docs/VALIDATION.md).
 This branch separates the program from your data. The program goes in
 `~/.local/lib/bioaegis`. Your data goes in `~/.local/share/bioaegis`. The
 installer moves your old data on install and on first use, and it keeps the
-quarantine. A server can install with `--no-desktop`. All 98 tests pass.
+quarantine. A server can install with `--no-desktop`. All 128 tests pass.
 Two checks are still unproven: the systemd service on a real machine, and
 the desktop window on a real display.
 

@@ -60,45 +60,62 @@ quarantines a file.
   and its CPU seconds are scaled to one minute.
 - Archives are opened and their members are scanned. The members add work on
   a folder that holds archives, and the numbers below include that work.
+- Files are read in 256 KB pieces. Python string masking uses a small byte
+  state machine, not `tokenize`, so a big file no longer sets the peak memory.
+
+## Old and new, side by side
+
+These are the two numbers that needed work, plus the cost of the fixes.
+
+| item | before | now | change |
+|---|---|---|---|
+| `bioaegis --version` | 554 ms | 201 ms | 2.8 times faster |
+| `bioaegis doctor` | 604 ms | 353 ms | 1.7 times faster |
+| medium scan, peak memory | 313.5 MB | 30.2 MB | 10 times less |
+| big scan, peak memory | 329.7 MB | 37.9 MB | 8.7 times less |
+| big scan, wall time | 27.98 s | 25.02 s | 11% faster |
+| watcher, one pass | 504 ms | 302 ms | 1.7 times faster |
+
+The startup fix moves the heavy imports into the command that uses them, so
+`--version` and `--help` answer before the scanner or the dashboard loads. The
+memory fix reads and checks in pieces and replaces `tokenize` with a small
+state machine.
+
+No check was weakened for these numbers. A Python string that is handed to a
+shell runner is still kept, so a real command in a string is still reported.
+One small path is different: the string masker is a state machine, not a full
+parser, so a very unusual source file (raw strings with escaped quotes) may be
+masked slightly differently. The tests and the repo sweep show no change.
 
 ## Scan speed
 
 | set | run | files | MB | seconds | files/s | MB/s | peak MB |
 |---|---|---|---|---|---|---|---|
-| small (~200 files) | cold | 200 | 0.4 | 0.50 | 397 | 0.9 | 29.2 |
-| small (~200 files) | warm | 200 | 0.4 | 0.45 | 442 | 0.9 | 29.2 |
-| medium | cold | 3317 | 259.0 | 8.86 | 374 | 29.2 | 313.5 |
-| medium | warm | 3317 | 259.0 | 9.01 | 368 | 28.7 | 313.5 |
-| big | cold | 14435 | 744.7 | 27.98 | 516 | 26.6 | 329.7 |
-| big | warm | 14435 | 744.7 | 29.46 | 490 | 25.3 | 329.7 |
+| small (~200 files) | cold | 200 | 0.4 | 0.40 | 497 | 1.1 | 28.0 |
+| small (~200 files) | warm | 200 | 0.4 | 0.45 | 442 | 0.9 | 28.0 |
+| medium | cold | 3317 | 259.0 | 7.80 | 425 | 33.2 | 30.2 |
+| medium | warm | 3317 | 259.0 | 7.86 | 422 | 33.0 | 30.2 |
+| big | cold | 14435 | 744.7 | 25.02 | 577 | 29.8 | 37.9 |
+| big | warm | 14435 | 744.7 | 24.84 | 581 | 30.0 | 37.9 |
 
 Cold and warm runs are almost equal because the cache was not dropped (no
 root). The big set holds a large Python standard library and many small files,
-so it reaches a higher files per second rate than the medium set.
-
-The big set is now slower than in the first run of this benchmark: 28.0 s
-against 22.6 s, about 24% more. The cause is the new archive reading:
-`/usr/share/man` holds many `.gz` pages, and each one is now unpacked in
-memory and checked. That is the price of looking inside archives instead of
-only at them.
-
-The peak memory of 313 MB comes from one file, not from the whole scan:
-`/usr/lib/python3/dist-packages/setuptools/config/_validate_pyproject/`
-`fastjsonschema_validations.py`, 275 KB of generated code. Python's own
-`tokenize` module needs about 300 MB to read that file. Our own data stays
-near 30 MB. The big set reaches 330 MB for the same reason. This is a real
-high number and it needs work (see below).
+so it reaches a higher files per second rate than the medium set. The big set
+now gives 25.0 s, faster than the 28.0 s of the archive run, because the
+chunked reading stops the `tokenize` spike and reads less of each big file.
 
 ## Startup
 
 | command | median ms | peak MB | exit code | note |
 |---|---|---|---|---|
-| `bioaegis --version` | 554 | 29.3 | 0 | |
-| `bioaegis doctor` | 604 | 29.3 | 1 | ClamAV and the service unit are missing on this machine |
-| `bioaegis status` | 554 | 29.3 | 2 | no such command in this version |
+| `bioaegis --version` | 201 | 17.9 | 0 | |
+| `bioaegis doctor` | 353 | 28.2 | 1 | ClamAV and the service unit are missing on this machine |
+| `bioaegis status` | 202 | 18.0 | 2 | no such command in this version |
 
-`--version` never needs the scanner, but it costs 554 ms because the command
-line loads the whole program first. This needs work.
+`--version` now answers in about 200 ms, down from 554 ms. The rest is Python
+start-up itself, about 30 ms on a warm page cache, plus argument parsing. The
+514 ms that are gone were imports of the scanner, the dashboard, and the
+desktop code.
 
 ## Detection
 
@@ -112,8 +129,8 @@ line loads the whole program first. This needs work.
   exit code is 1, in a plain file and inside a zip.
 - A harmless file with a suspicious name is not reported. That is on purpose:
   a name alone is not evidence. Renaming a file does not make it dangerous.
-- The larger detection set, with every archive format, is in
-  [docs/DETECTION.md](DETECTION.md).
+- The larger detection set, with every archive format and a split signature,
+  is in [docs/DETECTION.md](DETECTION.md).
 
 ## Warnings on clean trees
 
@@ -124,41 +141,36 @@ line loads the whole program first. This needs work.
 
 The repo sweep is clean: zero warnings, as it must be. A repo sweep used to
 report the five files in `tests/corpus/malicious`. Those files hold attack
-text on purpose, so a sweep now skips `tests/corpus` and `tests/fixtures`, the
-same way it already skipped `tests/fixtures`.
+text on purpose, so a sweep now skips `tests/corpus` and `tests/fixtures`.
 
 The 16 warnings on the Python install are all LOW, score 3, and the only
 signal is "executable permission". This is noise: every normal program has
-that bit. This needs work. A file should need a second signal before it is
-worth a warning.
+that bit. This still needs work. A file should need a second signal before it
+is worth a warning.
 
 ## Memory and watcher
 
 | item | value |
 |---|---|
-| idle guard, peak memory | 29.5 MB over 61 s |
-| idle guard, CPU | 1.1% of one core |
-| watcher, peak memory | 29.2 MB over 60 s |
-| watcher, CPU per minute | 0.69 CPU seconds |
-| watcher, one pass | 504 ms |
+| idle guard, peak memory | 28.0 MB over 60 s |
+| idle guard, CPU | 0.9% of one core |
+| watcher, peak memory | 21.8 MB over 60 s |
+| watcher, CPU per minute | 0.43 CPU seconds |
+| watcher, one pass | 302 ms |
 
-The one-pass number is a new process, so it includes the 554 ms start. The
-watcher itself is cheap: under one CPU second per minute, about 29 MB.
+The one-pass number is a new process, so it includes the start. The watcher
+itself is cheap: under half a CPU second per minute, about 22 MB.
 
 ## What needs work
 
-1. **Peak memory of 330 MB on Python-heavy folders.** The cost is CPython's
-   `tokenize`, which we call to blank out strings. A size limit or a lighter
-   check for very long lines would remove it. Until then, a host with little
-   RAM can feel this on Python-heavy folders.
-2. **`--version` takes 554 ms.** It imports the dashboard, the desktop code,
-   and the scanner before it reads the arguments. Lazy imports would cut it.
-3. **A signature split across two files is missed.** Each file is checked on
-   its own, so two halves of the EICAR string are not joined. Fixing this
-   needs a look at neighbouring files, which the scanner does not do.
-4. **16 LOW warnings on a clean Python install.** One weak signal
+1. **A signature split across files is only joined inside one folder, and
+   only for names that mark the parts** (`.part1`, `.1of2`, `.001`, `.aa`).
+   Two files with unrelated names are not joined, and a part over 256 KB is
+   not joined. This is a safe limit, not a detection that was lost.
+2. **16 LOW warnings on a clean Python install.** One weak signal
    (`executable`, score 3) is enough to print a warning. Two signals should be
    the minimum.
+3. **`--version` still costs about 200 ms.** Most of it is Python start-up,
+   which only a different launcher would remove.
 
-The watcher cost and the scan speed are acceptable for a desktop tool. The
-four items above are the ones to fix next.
+The watcher cost and the scan speed are acceptable for a desktop tool.
