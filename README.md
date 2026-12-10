@@ -61,6 +61,15 @@ BIOAEGIS is research software. It is not a replacement for a proven antivirus
 or EDR product. It does not claim complete detection, kernel prevention, or
 immunity to a privileged attacker. See [docs/VALIDATION.md](docs/VALIDATION.md).
 
+## Branch `fix/false-alarms-and-clamav`
+
+This branch separates the program from your data. The program goes in
+`~/.local/lib/bioaegis`. Your data goes in `~/.local/share/bioaegis`. The
+installer moves your old data on install and on first use, and it keeps the
+quarantine. A server can install with `--no-desktop`. All 97 tests pass.
+Two checks are still unproven: the systemd service on a real machine, and
+the desktop window on a real display.
+
 ## More
 
 - [docs/TRY_IT.md](docs/TRY_IT.md) — a first run with the EICAR test file.
