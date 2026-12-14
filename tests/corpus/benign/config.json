@@ -1,0 +1,11 @@
+{
+  "backup": {
+    "source": "/home/example/Documents",
+    "destination": "/home/example/Backup",
+    "schedule": "daily"
+  },
+  "logging": {
+    "level": "info",
+    "file": "/home/example/.local/share/backup.log"
+  }
+}

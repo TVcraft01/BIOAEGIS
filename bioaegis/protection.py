@@ -8,13 +8,16 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import paths
+from .clamav import clamav_status
 from .host_engine import HostEngine
 from .network_scanner import NetworkScanner
 from .persistence_scanner import PersistenceScanner
+from .process_watcher import ProcessWatcher, summarize
 from .realtime import InotifyMonitor
 from .runtime_scanner import RuntimeScanner
-from .status import write_status
-from .tamper import verify_manifest
+from .status import protection_state, status_path, write_status
+from .tamper import integrity_state
 
 DEFAULT_EVENT_TIMEOUT = 0.35
 DEFAULT_SWEEP_INTERVAL = 60.0
@@ -71,6 +74,20 @@ class ProtectionService:
         self.sweep_interval = sweep_interval
         self.telemetry_interval = telemetry_interval
         self.engine = HostEngine(deep=deep)
+        self.clamav = clamav_status()
+        self.process_watcher = ProcessWatcher()
+        self.process_status: dict[str, object] = {
+            "last_pass": None,
+            "seen": 0,
+            "low": 0,
+            "medium": 0,
+            "high": 0,
+            "baseline_present": False,
+            "baseline_path": str(self.process_watcher.baseline_path),
+            "note": "No process pass has run yet.",
+            "flagged": [],
+        }
+        self._baseline_notice_shown = False
         self.runtime = RuntimeScanner()
         self.persistence = PersistenceScanner()
         self.network = NetworkScanner()
@@ -80,26 +97,41 @@ class ProtectionService:
         self._findings = 0
         self._quarantined = 0
         self._last_error: str | None = None
-        self._tamper_ok = True
+        # "manual" means no installation manifest was found. The first
+        # telemetry pass replaces this with the real state.
+        self._tamper_state = "manual"
         self._tamper_issues: tuple[str, ...] = ()
-        self._install_root = Path(__file__).resolve().parents[1]
+        # The official installer writes the manifest at BIOAEGIS_HOME. A pip
+        # install has no such variable, so fall back to the package folder.
+        self._install_root = Path(
+            os.environ.get("BIOAEGIS_HOME", Path(__file__).resolve().parents[1])
+        ).resolve()
+        # The manifest is user data, separate from the program folder.
+        self._data_root = paths.data_dir().resolve()
 
     def stop(self, *_args: object) -> None:
         self._stop = True
 
     def _state(self, running: bool, last_event: str | None = None, **extra: object) -> None:
-        status = "protected" if running and self._tamper_ok else ("degraded" if running else "stopped")
+        status, label, note = protection_state(
+            running, self._tamper_state, self._tamper_issues
+        )
         write_status(
             {
                 "status": status,
+                "state_label": label,
+                "state_note": note,
                 "running": running,
                 "pid": os.getpid(),
                 "roots": [str(root) for root in self.roots],
                 "findings": self._findings,
                 "quarantined": self._quarantined,
                 "last_error": self._last_error,
-                "tamper_ok": self._tamper_ok,
+                "tamper_ok": self._tamper_state != "failed",
+                "tamper_state": self._tamper_state,
                 "tamper_issues": list(self._tamper_issues),
+                "clamav": self.clamav.as_dict(),
+                "processes": self.process_status,
                 "last_event": last_event,
                 "last_sweep": datetime.fromtimestamp(self._last_sweep, timezone.utc).isoformat() if self._last_sweep else None,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -123,8 +155,25 @@ class ProtectionService:
                 self._quarantined += 1
             self._state(True, str(path), last_action=result.message, confidence=result.confidence_level)
 
+    def _process_cycle(self) -> None:
+        """Read running processes and keep the report. Nothing is changed."""
+        baseline = self.process_watcher.load_baseline()
+        facts = self.process_watcher.collect()
+        findings = self.process_watcher.evaluate(facts, baseline)
+        self.process_status = summarize(
+            facts, findings, baseline, self.process_watcher.baseline_path
+        )
+        if baseline is None and not self._baseline_notice_shown:
+            # Say it once in the service log, then keep running.
+            print(str(self.process_status["note"]))
+            self._baseline_notice_shown = True
+
     def _telemetry_cycle(self) -> None:
-        self._tamper_ok, self._tamper_issues = verify_manifest(self._install_root)
+        self._tamper_state, self._tamper_issues = integrity_state(
+            self._install_root, manifest_root=self._data_root
+        )
+        self.clamav = clamav_status()
+        self._process_cycle()
         for item in self.runtime.scan():
             if item.score >= 4:
                 executable = Path(item.executable)
@@ -144,11 +193,33 @@ class ProtectionService:
                     self._quarantined += 1
         self._last_sweep = time.time()
 
+    def startup_lines(self, first_run: bool) -> tuple[str, ...]:
+        """Return the short startup text. The first run explains the guard."""
+        if not first_run:
+            return (
+                f"BIOAEGIS protection: watching {len(self.roots)} location(s). "
+                "Press Ctrl+C to stop.",
+            )
+        folders = ", ".join(str(root) for root in self.roots)
+        return (
+            "BIOAEGIS guard, first run",
+            f"Watches: {folders}",
+            "Quarantines only at HIGH confidence, after a second check.",
+            "Never kills a process.",
+            f"Log: {status_path()}",
+            "Press Ctrl+C to stop.",
+        )
+
     def run(self) -> int:
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         monitors = []
-        self._tamper_ok, self._tamper_issues = verify_manifest(self._install_root)
+        first_run = not status_path().exists()
+        self._tamper_state, self._tamper_issues = integrity_state(
+            self._install_root, manifest_root=self._data_root
+        )
+        for line in self.startup_lines(first_run):
+            print(line, flush=True)
         self._state(True)
         try:
             for root in self.roots:

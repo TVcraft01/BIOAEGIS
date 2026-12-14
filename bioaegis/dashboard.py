@@ -10,11 +10,155 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .host_engine import HostEngine
 from .memory import ImmuneMemory
+from .process_watcher import ProcessFinding, ProcessWatcher, read_accept_log
 from .quarantine import Quarantine
 from .status import read_status
 
 ASSETS = Path(__file__).with_name("dashboard_static")
 MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8"}
+
+
+def health_payload() -> dict[str, object]:
+    """Build the /api/health body from the shared status file.
+
+    The status file is passed through unchanged, so a new block such as the
+    process section is visible here and an older block is simply absent.
+    """
+    health = read_status()
+    return {
+        "status": health.get("status", "unknown"),
+        "version": __version__,
+        "local": True,
+        "protection": health,
+    }
+
+
+def _process_watcher() -> ProcessWatcher:
+    """Return the watcher used by the dashboard's process controls."""
+    return ProcessWatcher()
+
+
+def _process_entry(item: ProcessFinding) -> dict[str, object]:
+    """Shape one process for the browser without losing the why sentence."""
+    return {
+        "pid": item.pid,
+        "executable": item.executable,
+        "parent_pid": item.parent_pid,
+        "confidence": item.confidence,
+        "signals": sorted(item.signals),
+        "reason": item.reason,
+        "risky": len(item.signals) >= 2,
+    }
+
+
+def watch_snapshot() -> dict[str, object]:
+    """Return the unseen executables and the recent acceptance log."""
+    watcher = _process_watcher()
+    entries, corrupt = read_accept_log(watcher.accepted_log_path)
+    recent = [
+        {
+            "timestamp": entry.timestamp,
+            "executable": entry.executable,
+            "mode": entry.mode,
+            "signals": list(entry.signals),
+            "reason": entry.reason,
+        }
+        for entry in entries[-5:]
+    ]
+    log_fields = {
+        "accepted": recent,
+        "accepted_log": str(watcher.accepted_log_path),
+        "accepted_corrupt": corrupt,
+    }
+
+    baseline = watcher.load_baseline()
+    if baseline is None:
+        return {
+            "ok": True,
+            "baseline": False,
+            "baseline_count": 0,
+            "unseen": [],
+            "message": "No baseline yet. Run 'bioaegis watch --baseline' first.",
+            **log_fields,
+        }
+    unseen = watcher.review(baseline=baseline)
+    return {
+        "ok": True,
+        "baseline": True,
+        "baseline_count": len(baseline.executables),
+        "unseen": [_process_entry(item) for item in unseen],
+        **log_fields,
+    }
+
+
+def revoke_request(path: str, reason: str = "") -> tuple[int, dict[str, object]]:
+    """Remove one path from the baseline from the dashboard.
+
+    Only the baseline and the log change. No file or status entry is touched.
+    """
+    if not path:
+        return 400, {"ok": False, "message": "A path is required."}
+
+    watcher = _process_watcher()
+    result = watcher.revoke(path, reason)
+    if result.baseline is None:
+        return 404, {"ok": False, "message": f"Not in the baseline: {path}"}
+
+    return 200, {
+        "ok": True,
+        "revoked": result.revoked,
+        "baseline_count": len(result.baseline.executables),
+        "message": f"Removed {result.revoked} from the baseline.",
+    }
+
+
+def accept_request(path: str, accept_all: bool, force: bool) -> tuple[int, dict[str, object]]:
+    """Accept one path or every unseen path from the dashboard.
+
+    A program with two or more signals is refused unless force is true.
+    Accepting changes only the baseline, never the status history.
+    """
+    watcher = _process_watcher()
+    if accept_all:
+        baseline = watcher.load_baseline()
+        if baseline is None:
+            return 409, {
+                "ok": False,
+                "message": "No baseline yet. Run 'bioaegis watch --baseline' first.",
+            }
+        paths = sorted({item.executable for item in watcher.review(baseline=baseline)})
+        if not paths:
+            return 200, {
+                "ok": True,
+                "accepted": [],
+                "count": 0,
+                "baseline_count": len(baseline.executables),
+                "message": "No unseen executables to accept.",
+            }
+    else:
+        if not path:
+            return 400, {"ok": False, "message": "A path is required."}
+        paths = [path]
+
+    result = watcher.accept(paths, force=force)
+    if result.baseline is None:
+        return 409, {
+            "ok": False,
+            "error": "refused",
+            "message": (
+                "This program has two or more signals. Review it and confirm, "
+                "or run 'bioaegis watch --accept ... --force' yourself."
+            ),
+            "flagged": [_process_entry(item) for item in result.flagged],
+        }
+
+    return 200, {
+        "ok": True,
+        "accepted": list(result.accepted),
+        "count": len(result.accepted),
+        "baseline_count": len(result.baseline.executables),
+        "flagged": [_process_entry(item) for item in result.flagged],
+    }
 
 
 def _json_default(value: object) -> object:
@@ -58,13 +202,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path.startswith("/dashboard/"):
             return self._asset(path.removeprefix("/dashboard/"))
         if path == "/api/health":
-            health = read_status()
-            return self._json(200, {
-                "status": health.get("status", "unknown"),
-                "version": __version__,
-                "local": True,
-                "protection": health,
-            })
+            return self._json(200, health_payload())
+        if path == "/api/watch":
+            return self._json(200, watch_snapshot())
         if path == "/api/memory":
             memory = ImmuneMemory()
             memory.load()
@@ -80,8 +220,52 @@ class _Handler(BaseHTTPRequestHandler):
             ]})
         self._json(404, {"error": "not found"})
 
+    def _revoke_process(self) -> None:
+        """Handle the dashboard's Remove buttons."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"ok": False, "message": "Invalid content length."})
+        if length > 4096:
+            return self._json(413, {"ok": False, "message": "Request too large."})
+        try:
+            raw = self.rfile.read(length).decode("utf-8", errors="strict")
+            form = parse_qs(raw, strict_parsing=False)
+        except (UnicodeDecodeError, ValueError):
+            return self._json(400, {"ok": False, "message": "Invalid request body."})
+        status, payload = revoke_request(
+            form.get("path", [""])[0],
+            form.get("reason", [""])[0],
+        )
+        self._json(status, payload)
+
+    def _accept_process(self) -> None:
+        """Handle the dashboard's accept controls."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"ok": False, "message": "Invalid content length."})
+        if length > 4096:
+            return self._json(413, {"ok": False, "message": "Request too large."})
+        try:
+            raw = self.rfile.read(length).decode("utf-8", errors="strict")
+            form = parse_qs(raw, strict_parsing=False)
+        except (UnicodeDecodeError, ValueError):
+            return self._json(400, {"ok": False, "message": "Invalid request body."})
+        status, payload = accept_request(
+            form.get("path", [""])[0],
+            form.get("all", ["0"])[0] == "1",
+            form.get("force", ["0"])[0] == "1",
+        )
+        self._json(status, payload)
+
     def do_POST(self) -> None:
-        if urlparse(self.path).path != "/api/scan":
+        path = urlparse(self.path).path
+        if path == "/api/watch/accept":
+            return self._accept_process()
+        if path == "/api/watch/revoke":
+            return self._revoke_process()
+        if path != "/api/scan":
             return self._json(404, {"error": "not found"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -119,14 +303,20 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
 
-def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
+def serve(host: str = "127.0.0.1", port: int = 8765) -> int:
     """Serve the local dashboard, loopback-only by default."""
-    server = ThreadingHTTPServer((host, port), _Handler)
-    print(f"BIOAEGIS dashboard: http://{host}:{port}")
-    print("Press Ctrl+C to stop.")
+    try:
+        server = ThreadingHTTPServer((host, port), _Handler)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        print(f"ERROR: cannot start the dashboard on {host}:{port}: {reason}")
+        return 1
+    print(f"BIOAEGIS dashboard: http://{host}:{port}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+    return 0

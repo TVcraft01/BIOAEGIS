@@ -4,8 +4,8 @@ After=default.target
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/.local/share/bioaegis
-Environment=PIP_DISABLE_PIP_VERSION_CHECK=1
+WorkingDirectory=%h/.local/lib/bioaegis
+Environment=PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_CACHE_DIR=%h/.cache/bioaegis/pip
 ExecStart=%h/.local/bin/bioaegis update --apply
 NoNewPrivileges=true
 PrivateTmp=true
@@ -20,5 +20,5 @@ RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=%h/.local/share/bioaegis %h/.cache/bioaegis
+ReadWritePaths=%h/.local/lib/bioaegis %h/.local/share/bioaegis %h/.cache/bioaegis
 UMask=0077

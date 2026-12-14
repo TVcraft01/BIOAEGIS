@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily home backup
+Documentation=man:rsync(1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rsync -a --delete %h/Documents/ %h/Backup/Documents/
+Nice=10
+
+[Install]
+WantedBy=default.target

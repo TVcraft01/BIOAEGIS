@@ -94,6 +94,18 @@ class HostEngine:
                 confidence.level,
             )
 
+        if not finding.path.is_file():
+            # The finding is a path inside an archive, like a.zip:inner/x.exe.
+            # There is no file to move, and the archive is left as it is.
+            return HostResult(
+                finding,
+                result,
+                False,
+                None,
+                "Quarantine skipped: the finding is inside an archive; the archive was not changed.",
+                confidence.level,
+            )
+
         try:
             record = self.quarantine.isolate(finding.path, finding.sha256)
         except (OSError, ValueError, shutil.Error) as exc:

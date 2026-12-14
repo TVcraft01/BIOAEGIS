@@ -8,6 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import paths
 from .integrity import sign, verify
 from .models import Countermeasure
 
@@ -18,7 +19,7 @@ class ImmuneMemory:
     def __init__(self, path: str | Path = "memory/countermeasures.json", key_path: str | Path | None = None) -> None:
         self.path = Path(path)
         self.signature_path = self.path.with_suffix(self.path.suffix + ".sig")
-        default_key = Path.home() / ".config" / "bioaegis" / "integrity.key"
+        default_key = paths.config_dir() / "integrity.key"
         self.key_path = Path(key_path or os.environ.get("BIOAEGIS_INTEGRITY_KEY", default_key))
         self._entries: list[Countermeasure] = []
 
