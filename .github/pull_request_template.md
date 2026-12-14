@@ -9,7 +9,7 @@
 [![CI](https://github.com/TVcraft01/BIOAEGIS/actions/workflows/test.yml/badge.svg)](https://github.com/TVcraft01/BIOAEGIS/actions/workflows/test.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-111111?logo=linux&logoColor=white)](https://kernel.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/Status-Research%20Prototype-orange)](#status)
 
 A defensive research platform exploring an artificial-immune-system approach to host security: suspicious behavior is investigated by a disposable specialist, independently validated, safely contained, and only then remembered.
@@ -271,7 +271,7 @@ BIOAEGIS/
 ├── SECURITY.md                # Security reporting policy
 ├── CONTRIBUTING.md            # Contribution guide
 ├── CODE_OF_CONDUCT.md         # Community standards
-└── LICENSE                    # MIT license
+└── LICENSE                    # Proprietary licence
 ```
 
 ## Roadmap
@@ -310,7 +310,7 @@ Those limitations are part of the design, not hidden assumptions.
 
 ## License
 
-BIOAEGIS is released under the [MIT License](LICENSE).
+BIOAEGIS is proprietary software. All rights reserved. No licence is granted. See [LICENSE](LICENSE).
 
 ---
 
